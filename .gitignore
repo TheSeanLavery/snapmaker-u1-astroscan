@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.pytest_cache/
+.DS_Store
+.venv/
+venv/
+*.raw
+*.npy
+!u1_daemon/libba10_accum_aarch64.so
+!bespok3d_b3/dist/*.b3

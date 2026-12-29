@@ -1,0 +1,159 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Snapmaker U1 AstroScan on-printer capture daemon SysV init script
+# Compatible with paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+
+NAME="astroscan"
+DAEMON="/usr/local/bin/u1_astroscan_daemon.py"
+PIDFILE="/var/run/$NAME.pid"
+EXTENDED_CFG="/home/lava/printer_data/config/extended/extended2.cfg"
+CMD_FAKE_SERVICE="/usr/local/bin/fake-service"
+
+get_cfg() {
+    if [ -x /usr/local/bin/extended-config.py ] && [ -f "$EXTENDED_CFG" ]; then
+        /usr/local/bin/extended-config.py get "$EXTENDED_CFG" "$1" "$2" "$3" 2>/dev/null || echo "$3"
+    else
+        echo "$3"
+    fi
+}
+
+ASTRO_ENABLED=$(get_cfg astroscan enabled true)
+ASTRO_BIND=$(get_cfg astroscan bind 0.0.0.0)
+ASTRO_PORT=$(get_cfg astroscan port 8290)
+ASTRO_MEM=$(get_cfg astroscan cgroup_limit 24M)
+
+start() {
+    if [ "$ASTRO_ENABLED" != "true" ] && [ "$ASTRO_ENABLED" != "1" ]; then
+        echo "$NAME is disabled in extended2.cfg, not starting."
+        return 0
+    fi
+
+    if [ ! -f "$DAEMON" ]; then
+        echo "$NAME daemon not found at $DAEMON"
+        return 1
+    fi
+
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "$NAME already running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+
+    printf "Starting %s: " "$NAME"
+
+    # Join strict 24M cgroup v2 memory cap + allocator trim tuning
+    if [ -f /usr/local/sbin/limits-helper.sh ]; then
+        . /usr/local/sbin/limits-helper.sh
+        limits_enter astroscan "$ASTRO_MEM"
+    else
+        export PYTHONMALLOC=malloc
+        export MALLOC_ARENA_MAX=1
+        export MALLOC_TRIM_THRESHOLD_=65536
+        export MALLOC_MMAP_THRESHOLD_=65536
+    fi
+
+    mkdir -p /userdata/.astroscan_tmp
+    rm -f /userdata/.astroscan_tmp/*
+
+    # Pre-compile optimized .pyc once so the daemon skips Python's PEG parser at
+    # startup, keeping resident memory ~11.2 MB (< 15 MB) inside the 24 MB cgroup.
+    /usr/bin/python3 -S -OO -m py_compile "$DAEMON" >/dev/null 2>&1 || true
+    export PYTHONPATH="/usr/local/bin"
+
+    # Lowest CPU priority (nice -n 19 / -N 19) + idle I/O class (ionice -c 3 if binary present;
+    # daemon also enforces nice=19 and SYS_ioprio_set(IOPRIO_CLASS_IDLE) natively).
+    if [ -x "$CMD_FAKE_SERVICE" ]; then
+        if command -v ionice >/dev/null 2>&1; then
+            start-stop-daemon -S -b -q -m -N 19 -p "$PIDFILE" -x /usr/bin/ionice -- \
+                -c 3 "$CMD_FAKE_SERVICE" --retry 5 --syslog \
+                /usr/bin/python3 -S -OO -u -c "import u1_astroscan_daemon as d; d.main()" \
+                --bind "$ASTRO_BIND" --port "$ASTRO_PORT"
+        else
+            start-stop-daemon -S -b -q -m -N 19 -p "$PIDFILE" -x "$CMD_FAKE_SERVICE" -- \
+                --retry 5 --syslog \
+                /usr/bin/python3 -S -OO -u -c "import u1_astroscan_daemon as d; d.main()" \
+                --bind "$ASTRO_BIND" --port "$ASTRO_PORT"
+        fi
+    else
+        start-stop-daemon -S -b -q -m -N 19 -p "$PIDFILE" -x /usr/bin/nice -- \
+            -n 19 /usr/bin/python3 -S -OO -u -c "import u1_astroscan_daemon as d; d.main()" \
+            --bind "$ASTRO_BIND" --port "$ASTRO_PORT"
+    fi
+    echo "OK"
+}
+
+_kill_daemon_children() {
+    SIG="$1"
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ "$pid" = "$$" ] && continue
+        [ "$pid" = "$PPID" ] && continue
+        [ -r "$p/comm" ] || continue
+        comm=$(cat "$p/comm" 2>/dev/null || true)
+        case "$comm" in
+            python3|fake-service)
+                if [ -r "$p/cmdline" ] && tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q "u1_astroscan_daemon"; then
+                    kill "-$SIG" "$pid" 2>/dev/null || true
+                fi
+                ;;
+        esac
+    done
+}
+
+stop() {
+    printf "Stopping %s: " "$NAME"
+    if [ -f "$PIDFILE" ]; then
+        PID=$(cat "$PIDFILE" 2>/dev/null || true)
+        start-stop-daemon -K -q -p "$PIDFILE" -s TERM 2>/dev/null || true
+        _kill_daemon_children TERM
+        if [ -n "$PID" ]; then
+            i=0
+            while [ "$i" -lt 25 ] && kill -0 "$PID" 2>/dev/null; do
+                sleep 0.1 2>/dev/null || sleep 1
+                i=$((i + 1))
+            done
+            if kill -0 "$PID" 2>/dev/null; then
+                kill -KILL "$PID" 2>/dev/null || true
+            fi
+        fi
+        sleep 0.2 2>/dev/null || true
+        _kill_daemon_children KILL
+        rm -f "$PIDFILE"
+        rm -f /userdata/.astroscan_tmp/*
+        echo "OK"
+    else
+        _kill_daemon_children TERM
+        echo "not running"
+    fi
+}
+
+status() {
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "$NAME is running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+    echo "$NAME is stopped"
+    return 3
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    restart|reload)
+        stop
+        sleep 1
+        start
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+
+exit $?

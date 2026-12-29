@@ -1,0 +1,21 @@
+{
+  "name": "astroscan-agent",
+  "display_name": "U1 AstroScan RAW Capture Agent",
+  "command": ["/usr/bin/python3", "-S", "-OO", "-u", "u1_astroscan_daemon.py", "--bind", "$BIND", "--port", "$PORT"],
+  "working_dir_class": "companion_service_dir",
+  "nice": 19,
+  "ionice_class": "idle",
+  "memory_limit_mb": 24,
+  "tmp_dir": "/userdata/.astroscan_tmp",
+  "forbid_dev_shm": true,
+  "healthcheck": {
+    "method": "GET",
+    "url": "http://127.0.0.1:$PORT/health",
+    "interval_s": 30,
+    "timeout_s": 3
+  },
+  "restart_policy": "on-failure",
+  "max_restarts": 5,
+  "block_restart_while_printing": true,
+  "stdout_stream": "captured_output"
+}

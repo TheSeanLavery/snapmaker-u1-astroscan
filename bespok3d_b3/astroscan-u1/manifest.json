@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "name": "astroscan-u1",
+  "title": "U1 AstroScan 10-bit RAW Capture Agent",
+  "version": "1.0.0",
+  "description": "Lightweight (<12 MB RSS, nice 19, idle I/O) on-printer 10-bit linear RAW Bayer (BA10) capture agent for Snapmaker U1 companion GPU super-resolution, 15-stop HDR, spectral X-ray, and wisp inspection.",
+  "publisher": "PLACEHOLDER",
+  "kind": "plugin",
+  "adapters": ["snapmaker-u1"],
+  "require": [
+    "moonraker",
+    "v4l2-ctl"
+  ],
+  "offline_only": true,
+  "python_dependencies": [],
+  "settings": [
+    {
+      "key": "BIND",
+      "label": "Bind Address",
+      "type": "string",
+      "default": "0.0.0.0",
+      "description": "Network interface for AstroScan companion streaming (0.0.0.0 for LAN companion GPU host)"
+    },
+    {
+      "key": "PORT",
+      "label": "HTTP Stream Port",
+      "type": "integer",
+      "default": 8290,
+      "min": 1024,
+      "max": 65535,
+      "description": "Port exposed for AstroScan HTTP/JSON + binary streaming API"
+    },
+    {
+      "key": "CGROUP_LIMIT_MB",
+      "label": "Memory Cap (MB)",
+      "type": "integer",
+      "default": 24,
+      "min": 16,
+      "max": 48,
+      "description": "Strict cgroup v2 memory cap enforced for the capture daemon"
+    },
+    {
+      "key": "COMPANION_HOST",
+      "label": "Companion GPU Host (Optional)",
+      "type": "string",
+      "default": "",
+      "description": "Optional Mac/PC companion hostname or IP shown in status"
+    }
+  ],
+  "destinations": [
+    {
+      "source": "files/u1_astroscan_daemon.py",
+      "target_class": "companion_service_dir",
+      "filename": "u1_astroscan_daemon.py",
+      "mode": "0755"
+    },
+    {
+      "source": "files/libba10_accum_aarch64.so",
+      "target_class": "companion_service_dir",
+      "filename": "libba10_accum_aarch64.so",
+      "mode": "0644",
+      "arch": "aarch64"
+    },
+    {
+      "source": "files/astroscan.conf.tmpl",
+      "target_class": "plugin_config_dir",
+      "filename": "astroscan.conf",
+      "template": true,
+      "mode": "0644"
+    },
+    {
+      "source": "files/astroscan_macros.cfg",
+      "target_class": "klipper_config_include",
+      "filename": "astroscan_macros.cfg",
+      "mode": "0644"
+    }
+  ],
+  "services": [
+    {
+      "id": "astroscan-agent",
+      "descriptor": "services/astroscan-agent.json",
+      "entrypoint": "u1_astroscan_daemon.py",
+      "interpreter": "python3",
+      "args": ["-S", "-OO", "-u", "u1_astroscan_daemon.py", "--bind", "$BIND", "--port", "$PORT"],
+      "env": {
+        "PYTHONMALLOC": "malloc",
+        "MALLOC_ARENA_MAX": "1",
+        "MALLOC_TRIM_THRESHOLD_": "65536",
+        "MALLOC_MMAP_THRESHOLD_": "65536"
+      },
+      "nice": 19,
+      "ionice_class": "idle",
+      "memory_limit_mb": 24,
+      "capture_stdout": true,
+      "block_restart_while_printing": true
+    }
+  ]
+}

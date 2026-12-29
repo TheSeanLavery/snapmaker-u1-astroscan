@@ -1,0 +1,49 @@
+name: CI & Release Bundles
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check shell script syntax (paxx12 overlay)
+        run: |
+          sh -n paxx12_overlay/install.sh
+          sh -n paxx12_overlay/uninstall.sh
+          sh -n paxx12_overlay/deploy_ssh.sh
+          sh -n paxx12_overlay/overlays/mods/astroscan/etc/init.d/S99astroscan
+
+      - name: Check Python syntax & build declarative .b3 plugin
+        run: |
+          python3 -m py_compile u1_daemon/u1_astroscan_daemon.py astroscan/*.py bespok3d_b3/build_b3.py
+          python3 bespok3d_b3/build_b3.py
+
+      - name: Install companion dependencies & run offline unit tests
+        run: |
+          pip install --no-cache-dir numpy scipy opencv-python-headless Pillow
+          pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --no-cache-dir --no-deps -e .
+          python3 -m unittest discover -s tests -p "test_*unit.py" -v
+
+      - name: Package paxx12 overlay tarball
+        run: |
+          mkdir -p dist_release
+          tar -czf dist_release/snapmaker-u1-astroscan-paxx12-overlay.tar.gz u1_daemon paxx12_overlay
+          cp bespok3d_b3/dist/*.b3 dist_release/
+          ls -lh dist_release/
+
+      - name: Attach release assets on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist_release/*
