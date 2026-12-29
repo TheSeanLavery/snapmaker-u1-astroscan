@@ -229,9 +229,13 @@
   /* Studio Canvas Area */
   .viewport-wrap {
     flex:1 1 auto; position:relative; min-height:0; overflow:hidden;
+    overscroll-behavior:none; touch-action:none; user-select:none; -webkit-user-select:none;
     background:radial-gradient(ellipse at 50% 45%, #111c2d 0%, #060a10 82%);
   }
-  canvas#studio-canvas { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; }
+  canvas#studio-canvas {
+    position:absolute; inset:0; width:100%; height:100%; display:block;
+    cursor:grab; touch-action:none; overscroll-behavior:none;
+  }
   canvas#studio-canvas.panning { cursor:grabbing; }
   canvas#studio-canvas.wiping { cursor:ew-resize; }
   canvas#studio-canvas.drawing { cursor:crosshair; }
@@ -518,14 +522,14 @@
 
         <div class="spacer"></div>
 
-        <button class="btn sm" id="btn-live-raw" title="Stream continuous 10-bit linear base-ISO RAW (~5-8 fps, 0 Z-move, WebGPU/WASM)">🔴 Live 10-bit RAW</button>
-        <button class="btn sm" id="btn-live-hdr" title="Stream continuous 15-stop dual-exposure 100ms+400ms RAW HDR (~1.2 fps, 0 Z-move)">🌈 Live 15-Stop HDR</button>
-        <button class="btn sm active" id="btn-wipe-toggle" title="Toggle Before (Stock U1 JPEG) vs After (AstroScan) wipe slider" disabled>◫ Wipe: ON</button>
+        <button class="btn sm" id="btn-live-raw" title="Stream continuous 10-bit linear base-ISO RAW (0 Z-move, WebGPU/WASM)">🔴 Live 10-bit RAW</button>
+        <button class="btn sm" id="btn-live-hdr" title="Stream continuous 15-stop dual-exposure 100ms+400ms RAW HDR (0 Z-move)">🌈 Live 15-Stop HDR</button>
+        <button class="btn sm" id="btn-wipe-toggle" title="Toggle Before/After split comparison slider" disabled>◫ Split: OFF</button>
         <div class="seg" id="zoom-seg">
           <button class="btn sm active" data-zoom="fit">Fit</button>
-          <button class="btn sm" data-zoom="1">1×</button>
           <button class="btn sm" data-zoom="2">2×</button>
           <button class="btn sm" data-zoom="4">4×</button>
+          <button class="btn sm" data-zoom="8">8×</button>
         </div>
         <button class="btn sm ok" id="btn-dl-16bit" disabled title="Download lossless 16-bit PNG (client-side WebGPU/WASM or server)">⬇ 16-bit PNG</button>
       </div>
@@ -1761,9 +1765,14 @@ function setActiveLayer(layer, resetView = false) {
   });
 
   const isLive = layer === 'live_cam';
+  const isLiveStream = isLive && Boolean(state.liveStreamMode && state.liveStreamBitmap);
   const isCal = String(state.currentScan?.mode || '').startsWith('calibrate');
-  const hasBefore = !isLive && !isCal && Boolean(state.currentScan?.urls?.stock_before || state.liveImgLoaded);
-  $('btn-wipe-toggle').disabled = isLive || !hasBefore;
+  const hasBefore = isLiveStream
+    ? Boolean(state.liveImgLoaded && state.liveImg)
+    : (!isLive && !isCal && Boolean(state.currentScan?.urls?.stock_before || state.liveImgLoaded));
+  $('btn-wipe-toggle').disabled = !hasBefore;
+  if (!hasBefore) state.wipeEnabled = false;
+  else if (!isLive && !isCal && state.currentScan) state.wipeEnabled = true;
   updateWipeToggleBtn();
 
   if (resetView) setZoom('fit');
@@ -1772,8 +1781,9 @@ function setActiveLayer(layer, resetView = false) {
 
 function updateWipeToggleBtn() {
   const btn = $('btn-wipe-toggle');
-  btn.classList.toggle('active', state.wipeEnabled && !btn.disabled);
-  btn.textContent = `◫ Wipe: ${state.wipeEnabled && !btn.disabled ? 'ON' : 'OFF'}`;
+  const active = Boolean(state.wipeEnabled && !btn.disabled);
+  btn.classList.toggle('active', active);
+  btn.textContent = `◫ Split: ${active ? 'ON' : 'OFF'}`;
 }
 
 function updateDownloadButton(scan) {
@@ -1809,17 +1819,64 @@ function renderMetrics(scan) {
   $('m-scan-id').textContent = scan?.scan_id ? `${scan.scan_id} (${scan.mode || ''}${beTag})` : 'No scan loaded';
 }
 
-// ── Main Interactive Studio Canvas (Before/After Wipe + Zoom + Pan) ───────
+// ── Main Interactive Studio Canvas (Before/After Split + Smooth Mac Zoom & Pan) ──
+function clampViewportPan() {
+  const wrap = $('viewport-wrap');
+  if (!wrap || !state.lastDrawRect) return;
+  const dpr = state.lastDrawRect.dpr || 1;
+  const cw = wrap.clientWidth;
+  const ch = wrap.clientHeight;
+  const dwCss = state.lastDrawRect.w / dpr;
+  const dhCss = state.lastDrawRect.h / dpr;
+  if (state.zoomScale <= 1.01) {
+    state.panX = 0;
+    state.panY = 0;
+    return;
+  }
+  const maxPanX = Math.max(40, (dwCss * 0.5) + (cw * 0.15));
+  const maxPanY = Math.max(40, (dhCss * 0.5) + (ch * 0.15));
+  state.panX = Math.max(-maxPanX, Math.min(maxPanX, state.panX));
+  state.panY = Math.max(-maxPanY, Math.min(maxPanY, state.panY));
+}
+
 function setZoom(z) {
-  state.zoomMode = z;
-  if (z === 'fit') {
+  if (z === 'fit' || Number(z) <= 1.001) {
+    state.zoomMode = 'fit';
+    state.zoomScale = 1.0;
     state.panX = 0;
     state.panY = 0;
   } else {
-    state.zoomScale = Number(z);
+    state.zoomMode = Number(z);
+    state.zoomScale = Math.max(1.0, Math.min(12.0, Number(z)));
   }
   document.querySelectorAll('#zoom-seg .btn').forEach((b) => {
-    b.classList.toggle('active', String(b.dataset.zoom) === String(z));
+    const match = (state.zoomMode === 'fit' && b.dataset.zoom === 'fit')
+      || (state.zoomMode !== 'fit' && Math.abs(Number(b.dataset.zoom) - state.zoomScale) < 0.05);
+    b.classList.toggle('active', match);
+  });
+  drawStudioCanvas();
+}
+
+function zoomAroundCanvasCssPoint(nextScale, mouseCssX, mouseCssY) {
+  const wrap = $('viewport-wrap');
+  if (!wrap) return;
+  const oldScale = state.zoomMode === 'fit' ? 1.0 : state.zoomScale;
+  const clamped = Math.max(1.0, Math.min(12.0, nextScale));
+  if (clamped <= 1.005) {
+    setZoom('fit');
+    return;
+  }
+  const cx = wrap.clientWidth * 0.5;
+  const cy = wrap.clientHeight * 0.5;
+  const mx = mouseCssX - cx;
+  const my = mouseCssY - cy;
+  const ratio = clamped / Math.max(0.01, oldScale);
+  state.panX = mx - (mx - state.panX) * ratio;
+  state.panY = my - (my - state.panY) * ratio;
+  state.zoomMode = clamped;
+  state.zoomScale = clamped;
+  document.querySelectorAll('#zoom-seg .btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.zoom !== 'fit' && Math.abs(Number(b.dataset.zoom) - clamped) < 0.05);
   });
   drawStudioCanvas();
 }
@@ -1907,6 +1964,8 @@ function drawStudioCanvas() {
   const scale = state.zoomMode === 'fit' ? fitScale : (fitScale * state.zoomScale);
   const dw = physW * scale;
   const dh = physH * scale;
+  state.lastDrawRect = { x: 0, y: 0, w: dw, h: dh, dpr };
+  clampViewportPan();
   const dx = (cw - dw) * 0.5 + state.panX * dpr;
   const dy = (ch - dh) * 0.5 + state.panY * dpr;
   state.lastDrawRect = { x: dx, y: dy, w: dw, h: dh, dpr };
@@ -2041,11 +2100,24 @@ function drawStudioCanvas() {
     const dpr = window.devicePixelRatio || 1;
     return [(ev.clientX - rect.left) * dpr, (ev.clientY - rect.top) * dpr];
   }
+  function isSplitActiveNow() {
+    if (!state.wipeEnabled || !state.lastDrawRect) return false;
+    if (state.activeLayer === 'live_cam') {
+      return Boolean(state.liveStreamMode && state.liveStreamBitmap && state.liveImgLoaded);
+    }
+    return Boolean(getActiveBeforeImage());
+  }
   function isNearWipe(px) {
-    if (state.activeLayer === 'live_cam' || !state.wipeEnabled || !state.lastDrawRect) return false;
+    if (!isSplitActiveNow()) return false;
     const r = state.lastDrawRect;
     const splitX = r.x + r.w * state.wipePos;
-    return Math.abs(px - splitX) <= 18 * r.dpr;
+    return Math.abs(px - splitX) <= 26 * r.dpr;
+  }
+  function shouldDrawRoiOnMain(ev) {
+    if (state.activeLayer !== 'live_cam' || state.liveStreamMode) return false;
+    // Draw ROI only when explicitly in Custom Drag Box mode (at Fit) or holding Shift+drag;
+    // otherwise dragging cleanly pans the image!
+    return ev.shiftKey || (state.roiPreset === 'custom' && state.zoomScale <= 1.02);
   }
   function ptToLiveSensor(px, py) {
     const r = state.lastDrawRect;
@@ -2054,11 +2126,28 @@ function drawStudioCanvas() {
     const ny = Math.max(0, Math.min(1, (py - r.y) / Math.max(1, r.h)));
     return [Math.round(nx * SENSOR_W), Math.round(ny * SENSOR_H)];
   }
+  function idleCursorClass(px) {
+    if (isNearWipe(px)) return 'wiping';
+    if (state.activeLayer === 'live_cam' && !state.liveStreamMode && state.roiPreset === 'custom' && state.zoomScale <= 1.02) {
+      return 'drawing';
+    }
+    return '';
+  }
 
   c.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
     const [px, py] = canvasPt(ev);
     c.setPointerCapture(ev.pointerId);
-    if (state.activeLayer === 'live_cam' && ev.button === 0 && !ev.shiftKey) {
+
+    // 1. Always prioritize grabbing the Split comparison handle first!
+    if (isNearWipe(px)) {
+      state.draggingWipe = true;
+      c.className = 'wiping';
+      return;
+    }
+
+    // 2. Custom ROI box drawing on Live Cam (when in Custom Drag Box mode or Shift+drag)
+    if (shouldDrawRoiOnMain(ev)) {
       const sp = ptToLiveSensor(px, py);
       if (sp) {
         state.drawingMainRoi = true;
@@ -2067,18 +2156,21 @@ function drawStudioCanvas() {
         return;
       }
     }
-    if (isNearWipe(px)) {
-      state.draggingWipe = true;
-      c.className = 'wiping';
-    } else {
-      state.panning = true;
-      state.panStart = { x: ev.clientX, y: ev.clientY, ox: state.panX, oy: state.panY };
-      c.className = 'panning';
-    }
+
+    // 3. Smooth Pan
+    state.panning = true;
+    state.panStart = { x: ev.clientX, y: ev.clientY, ox: state.panX, oy: state.panY };
+    c.className = 'panning';
   });
 
   c.addEventListener('pointermove', (ev) => {
     const [px, py] = canvasPt(ev);
+    if (state.draggingWipe && state.lastDrawRect) {
+      const r = state.lastDrawRect;
+      state.wipePos = Math.max(0.02, Math.min(0.98, (px - r.x) / Math.max(1, r.w)));
+      drawStudioCanvas();
+      return;
+    }
     if (state.drawingMainRoi && state.dragStart) {
       const sp = ptToLiveSensor(px, py);
       if (sp && Math.abs(sp[0] - state.dragStart[0]) > 20 && Math.abs(sp[1] - state.dragStart[1]) > 20) {
@@ -2088,42 +2180,88 @@ function drawStudioCanvas() {
       }
       return;
     }
-    if (state.draggingWipe && state.lastDrawRect) {
-      const r = state.lastDrawRect;
-      state.wipePos = Math.max(0.02, Math.min(0.98, (px - r.x) / Math.max(1, r.w)));
-      drawStudioCanvas();
-      return;
-    }
     if (state.panning && state.panStart) {
       state.panX = state.panStart.ox + (ev.clientX - state.panStart.x);
       state.panY = state.panStart.oy + (ev.clientY - state.panStart.y);
       drawStudioCanvas();
       return;
     }
-    if (state.activeLayer === 'live_cam') c.className = 'drawing';
-    else if (isNearWipe(px)) c.className = 'wiping';
-    else c.className = '';
+    c.className = idleCursorClass(px);
   });
 
-  const endPtr = () => {
+  const endPtr = (ev) => {
     state.draggingWipe = false;
     state.panning = false;
     state.drawingMainRoi = false;
     state.dragStart = null;
-    c.className = state.activeLayer === 'live_cam' ? 'drawing' : '';
+    if (ev && ev.clientX != null) {
+      const [px] = canvasPt(ev);
+      c.className = idleCursorClass(px);
+    } else {
+      c.className = '';
+    }
   };
   c.addEventListener('pointerup', endPtr);
   c.addEventListener('pointercancel', endPtr);
 
+  // Native macOS Trackpad Pinch + 2-Finger Pan + Cursor-Anchored Mouse Wheel Zoom
   c.addEventListener('wheel', (ev) => {
     ev.preventDefault();
-    const cur = state.zoomMode === 'fit' ? 1.0 : state.zoomScale;
-    const factor = ev.deltaY < 0 ? 1.18 : (1 / 1.18);
-    const next = Math.max(0.5, Math.min(12.0, cur * factor));
-    state.zoomMode = next;
-    state.zoomScale = next;
-    document.querySelectorAll('#zoom-seg .btn').forEach((b) => b.classList.remove('active'));
-    drawStudioCanvas();
+    ev.stopPropagation();
+    const rect = c.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+
+    // Normalize line/page delta modes into pixel units
+    const scaleUnit = ev.deltaMode === 1 ? 24 : (ev.deltaMode === 2 ? 240 : 1);
+    const dx = ev.deltaX * scaleUnit;
+    const dy = ev.deltaY * scaleUnit;
+
+    // macOS trackpad pinch sends ctrlKey=true; Meta/Alt+scroll also zooms
+    const isPinch = Boolean(ev.ctrlKey || ev.metaKey || ev.altKey);
+    // Heuristic for discrete mouse scroll wheel vs smooth Mac trackpad 2-finger pan:
+    const isDiscreteMouseWheel = !isPinch && ev.deltaX === 0 && (ev.deltaMode !== 0 || (Math.abs(ev.deltaY) >= 48 && Number.isInteger(ev.deltaY)));
+
+    if (isPinch || isDiscreteMouseWheel) {
+      const cur = state.zoomMode === 'fit' ? 1.0 : state.zoomScale;
+      const sens = isPinch ? 0.012 : 0.0028;
+      const clampedDy = Math.max(-180, Math.min(180, dy));
+      const factor = Math.exp(-clampedDy * sens);
+      zoomAroundCanvasCssPoint(cur * factor, mx, my);
+      return;
+    }
+
+    // Smooth Mac trackpad 2-finger scroll:
+    // If zoomed in -> natural 2D panning! If at Fit -> gentle vertical zoom so scroll still zooms if desired.
+    if (state.zoomScale > 1.01) {
+      state.panX -= dx;
+      state.panY -= dy;
+      drawStudioCanvas();
+    } else if (Math.abs(dy) > Math.abs(dx) * 1.2) {
+      const cur = 1.0;
+      const clampedDy = Math.max(-120, Math.min(120, dy));
+      const factor = Math.exp(-clampedDy * 0.0032);
+      if (factor > 1.002) {
+        zoomAroundCanvasCssPoint(cur * factor, mx, my);
+      }
+    }
+  }, { passive: false });
+
+  // Safari macOS trackpad pinch support (prevent whole-page Safari zoom!)
+  let gestureBaseScale = 1.0;
+  let gestureCenter = [0, 0];
+  c.addEventListener('gesturestart', (ev) => {
+    ev.preventDefault();
+    gestureBaseScale = state.zoomMode === 'fit' ? 1.0 : state.zoomScale;
+    const rect = c.getBoundingClientRect();
+    gestureCenter = [(ev.clientX || (rect.left + rect.width * 0.5)) - rect.left, (ev.clientY || (rect.top + rect.height * 0.5)) - rect.top];
+  }, { passive: false });
+  c.addEventListener('gesturechange', (ev) => {
+    ev.preventDefault();
+    zoomAroundCanvasCssPoint(gestureBaseScale * (ev.scale || 1.0), gestureCenter[0], gestureCenter[1]);
+  }, { passive: false });
+  c.addEventListener('gestureend', (ev) => {
+    ev.preventDefault();
   }, { passive: false });
 
   c.addEventListener('dblclick', () => setZoom('fit'));
@@ -2400,8 +2538,14 @@ function updateLiveStreamButtons() {
     bHdr.textContent = state.liveStreamMode === 'hdr' ? '⏹ Stop HDR Stream' : '🌈 Live 15-Stop HDR';
   }
   const wipeBtn = $('btn-wipe-toggle');
-  if (wipeBtn && state.liveStreamMode) {
-    wipeBtn.disabled = false;
+  if (wipeBtn) {
+    if (state.liveStreamMode) {
+      wipeBtn.disabled = !Boolean(state.liveImgLoaded && state.liveImg);
+    } else if (state.activeLayer === 'live_cam') {
+      wipeBtn.disabled = true;
+      state.wipeEnabled = false;
+    }
+    updateWipeToggleBtn();
   }
 }
 
@@ -2417,6 +2561,7 @@ function stopLiveRawStream() {
   }
   state.liveStreamFps = 0;
   state.liveStreamMs = 0;
+  state.wipeEnabled = false;
   updateLiveStreamButtons();
   drawStudioCanvas();
   setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2600);
@@ -2445,6 +2590,9 @@ async function startLiveRawStream(mode = 'single') {
   state.liveStreamFps = 0;
   state.liveStreamMs = 0;
   state.activeLayer = 'live_cam';
+  // Start live stream in clean FULL VIEW (no surprise split-screen!); user can toggle Split ON anytime!
+  state.wipeEnabled = false;
+  setZoom('fit');
   document.querySelectorAll('.ltab').forEach((b) => b.classList.toggle('active', b.dataset.layer === 'live_cam'));
   updateLiveStreamButtons();
   renderPipeline(0, 25, `Starting continuous ${mode === 'hdr' ? '15-Stop Dual-Exposure RAW HDR' : '10-bit Base-ISO RAW'} stream (0 Z-move)...`);
