@@ -20,7 +20,7 @@ get_cfg() {
 ASTRO_ENABLED=$(get_cfg astroscan enabled true)
 ASTRO_BIND=$(get_cfg astroscan bind 0.0.0.0)
 ASTRO_PORT=$(get_cfg astroscan port 8290)
-ASTRO_MEM=$(get_cfg astroscan cgroup_limit 24M)
+ASTRO_MEM=$(get_cfg astroscan cgroup_limit 32M)
 
 start() {
     if [ "$ASTRO_ENABLED" != "true" ] && [ "$ASTRO_ENABLED" != "1" ]; then

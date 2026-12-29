@@ -28,7 +28,9 @@ import gc
 import json
 import math
 import os
+import re
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -37,7 +39,7 @@ import sys
 import threading
 import time
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 
 # Sensor & RAW format constants (Snapmaker U1 RK3562 + GC2053 via rkcif /dev/video0)
 RAW_W = 1920
@@ -63,11 +65,54 @@ Z_MAX_SAFE_MM = 250.0
 
 # Paths
 TMP_DIR = "/userdata/.astroscan_tmp"
+LATEST_DIR = "/userdata/astroscan/latest"
 IQ_JSON_PATH = "/etc/iqfiles/gc2053_default_JX8006.json"
 VIDEO_DEV = "/dev/video0"
 SUBDEV_DEV = "/dev/v4l-subdev2"
 MOONRAKER_HOST = "127.0.0.1"
 MOONRAKER_PORT = 7125
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_web_dir() -> str:
+    for cand in (
+        "/usr/local/share/astroscan/web",
+        os.path.join(_SCRIPT_DIR, "web"),
+        os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "astroscan", "web")),
+    ):
+        if os.path.isfile(os.path.join(cand, "astroscan.html")):
+            return cand
+    return "/usr/local/share/astroscan/web"
+
+
+def _resolve_standalone_cli() -> str:
+    for cand in (
+        "/usr/local/bin/astroscan_u1_arm64",
+        os.path.join(_SCRIPT_DIR, "astroscan_u1_arm64"),
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "/usr/local/bin/astroscan_u1_arm64"
+
+
+WEB_STATIC_ROUTES = {
+    "/": ("astroscan.html", "text/html; charset=utf-8"),
+    "/index.html": ("astroscan.html", "text/html; charset=utf-8"),
+    "/astroscan.html": ("astroscan.html", "text/html; charset=utf-8"),
+    "/astroscan_stream.mjs": ("astroscan_stream.mjs", "text/javascript; charset=utf-8"),
+    "/astroscan_webgpu.mjs": ("astroscan_webgpu.mjs", "text/javascript; charset=utf-8"),
+    "/astroscan_wasm.mjs": ("astroscan_wasm.mjs", "text/javascript; charset=utf-8"),
+    "/astroscan_core.wasm": ("astroscan_core.wasm", "application/wasm"),
+}
+
+_SAFE_LATEST_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_LATEST_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".json": "application/json",
+}
 
 # Linux syscall numbers for ioprio_set / ioprio_get
 _ARCH = os.uname().machine
@@ -1351,6 +1396,11 @@ def handle_health(conn: socket.socket) -> None:
     cg_name, cg_mem, cg_lim = get_cgroup_info()
     cam_owner, cam_live = detect_camera_owner(STATE.camera_paused_by_us)
     pstate = mr["print_state"]
+    web_dir = _resolve_web_dir()
+    web_ui_ok = os.path.isfile(os.path.join(web_dir, "astroscan.html"))
+    wasm_ok = os.path.isfile(os.path.join(web_dir, "astroscan_core.wasm"))
+    cli_path = _resolve_standalone_cli()
+    cli_ok = os.path.isfile(cli_path) and os.access(cli_path, os.X_OK)
     payload = {
         "ok": True,
         "version": VERSION,
@@ -1374,11 +1424,75 @@ def handle_health(conn: socket.socket) -> None:
         "camera_live": cam_live,
         "iq_available": os.path.isfile(IQ_JSON_PATH),
         "accel_loaded": ACCEL.loaded,
+        "web_ui_available": web_ui_ok,
+        "wasm_available": wasm_ok,
+        "standalone_cli_available": cli_ok,
+        "zero_pc_ready": bool(web_ui_ok),
         "tmp_dir": TMP_DIR,
         "tmp_files": count_tmp_files(TMP_DIR),
         "dev_shm_used_by_daemon": 0,
     }
     _send_json(conn, 200, "OK", payload)
+
+
+def _stream_file_response(
+    conn: socket.socket,
+    file_path: str,
+    content_type: str,
+    cache_control: str = "no-store",
+    head_only: bool = False,
+) -> None:
+    if not os.path.isfile(file_path):
+        _send_json(conn, 404, "Not Found", {"ok": False, "error": "file_not_found"})
+        return
+    sz = os.path.getsize(file_path)
+    hdr = (
+        "HTTP/1.1 200 OK\r\n"
+        f"Content-Type: {content_type}\r\n"
+        f"Content-Length: {sz}\r\n"
+        f"Cache-Control: {cache_control}\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+    try:
+        conn.sendall(hdr)
+        if head_only:
+            return
+        fd = os.open(file_path, os.O_RDONLY)
+        try:
+            off = 0
+            while off < sz:
+                chunk = os.pread(fd, 65536, off)
+                if not chunk:
+                    break
+                fadvise_dontneed(fd, off, len(chunk))
+                conn.sendall(chunk)
+                off += len(chunk)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def handle_web_static(conn: socket.socket, path: str, head_only: bool = False) -> None:
+    fname, mime = WEB_STATIC_ROUTES[path]
+    web_dir = _resolve_web_dir()
+    fpath = os.path.join(web_dir, fname)
+    cache_ctrl = "public, max-age=300" if fname.endswith(".wasm") else "no-cache"
+    _stream_file_response(conn, fpath, mime, cache_control=cache_ctrl, head_only=head_only)
+
+
+def handle_latest_file(conn: socket.socket, rel_name: str, head_only: bool = False) -> None:
+    if not rel_name or "/" in rel_name or "\\" in rel_name or ".." in rel_name or not _SAFE_LATEST_NAME_RE.match(rel_name):
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_filename"})
+        return
+    ext = os.path.splitext(rel_name)[1].lower()
+    mime = _LATEST_MIME.get(ext)
+    if not mime:
+        _send_json(conn, 403, "Forbidden", {"ok": False, "error": "unsupported_file_type"})
+        return
+    fpath = os.path.join(LATEST_DIR, rel_name)
+    _stream_file_response(conn, fpath, mime, cache_control="no-store", head_only=head_only)
 
 
 def handle_iq_json(conn: socket.socket) -> None:
@@ -2257,6 +2371,372 @@ def _compute_tenengrad_only(raw_path: str, n_frames: int) -> dict:
     }
 
 
+def _write_accumulated_u16_file(raw_path: str, n_frames: int, out_u16_path: str) -> dict:
+    """Accumulate BA10 burst in 60-row bands into compact uint16 sum file (< 0.5 MB RAM)."""
+    fd_in = os.open(raw_path, os.O_RDONLY)
+    fd_out = os.open(out_u16_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    sat_total = 0
+    try:
+        out_off = 0
+        for y0 in range(0, RAW_H, BAND_ROWS):
+            rows = min(BAND_ROWS, RAW_H - y0)
+            band_px = rows * RAW_W
+            band_raw_bytes = rows * RAW_STRIDE
+            sum_band = array.array("H", [0]) * band_px
+            for f_idx in range(n_frames):
+                off = f_idx * RAW_FRAME_BYTES + y0 * RAW_STRIDE
+                raw_buf = os.pread(fd_in, band_raw_bytes, off)
+                fadvise_dontneed(fd_in, off, band_raw_bytes)
+                sat_total += ACCEL.accum_band(raw_buf, rows, sum_band, None, None, SAT_THRESHOLD_DN)
+            raw_u16 = memoryview(sum_band).cast("B")
+            os.pwrite(fd_out, raw_u16, out_off)
+            fadvise_dontneed(fd_out, out_off, len(raw_u16))
+            out_off += len(raw_u16)
+    finally:
+        os.close(fd_in)
+        os.close(fd_out)
+    return {
+        "sat_pixels_total": int(sat_total),
+        "sat_frac": round(float(sat_total) / float(max(n_frames, 1) * RAW_W * RAW_H), 6),
+    }
+
+
+def _normalize_standalone_roi(roi_val, for_studio: bool = False, cg_lim_mb: float = 0.0) -> list | None:
+    """Validate/even-align [y0, y1, x0, x1] and enforce cgroup-safe studio ROI budget."""
+    if roi_val is None and not for_studio:
+        return None
+    if isinstance(roi_val, (list, tuple)) and len(roi_val) == 4:
+        try:
+            y0, y1, x0, x1 = [int(round(float(v))) for v in roi_val]
+        except Exception:
+            y0, y1, x0, x1 = 300, 560, 780, 1040
+    else:
+        # Sensible center-bed ROI for standalone RK3562 4x-V Studio when user did not box an ROI
+        y0, y1, x0, x1 = 300, 560, 780, 1040
+
+    y0 = max(0, min(RAW_H - 32, (y0 // 2) * 2))
+    x0 = max(0, min(RAW_W - 32, (x0 // 2) * 2))
+    y1 = max(y0 + 32, min(RAW_H, ((y1 + 1) // 2) * 2))
+    x1 = max(x0 + 32, min(RAW_W, ((x1 + 1) // 2) * 2))
+
+    if for_studio:
+        # Keep daemon (~11 MB) + astroscan_u1_arm64 (~166 B/px) comfortably inside cgroup!
+        max_px = 65536 if (0.0 < cg_lim_mb <= 26.0) else 102400
+        h = y1 - y0
+        w = x1 - x0
+        if h * w > max_px:
+            scale = math.sqrt(float(max_px) / float(h * w))
+            nh = max(32, (int(h * scale) // 2) * 2)
+            nw = max(32, (int(w * scale) // 2) * 2)
+            cy = (y0 + y1) // 2
+            cx = (x0 + x1) // 2
+            y0 = max(0, min(RAW_H - nh, ((cy - nh // 2) // 2) * 2))
+            x0 = max(0, min(RAW_W - nw, ((cx - nw // 2) // 2) * 2))
+            y1 = y0 + nh
+            x1 = x0 + nw
+    return [y0, y1, x0, x1]
+
+
+def handle_render_standalone(conn: socket.socket, params: dict) -> None:
+    """100% On-Printer Native FTLC ARM64 C render (`POST /render/standalone`).
+
+    Captures RAW burst(s) directly to `/userdata/.astroscan_tmp/standalone/`,
+    immediately restores the live camera stream, runs `astroscan_u1_arm64` at
+    nice 19 / idle I/O to produce PNGs + `metrics.json` in `/userdata/astroscan/latest/`,
+    and returns JSON pointing at `/latest/*.png`. Zero PC / zero browser GPU needed!
+    """
+    cli_path = _resolve_standalone_cli()
+    if not (os.path.isfile(cli_path) and os.access(cli_path, os.X_OK)):
+        _send_json(
+            conn,
+            501,
+            "Not Implemented",
+            {"ok": False, "error": "standalone_cli_missing", "path": cli_path},
+        )
+        return
+
+    mode = str(params.get("mode", "live_hdr")).strip().lower()
+    if mode not in ("live_quick", "live_hdr", "studio_astro"):
+        _send_json(
+            conn,
+            400,
+            "Bad Request",
+            {"ok": False, "error": "invalid_mode", "allowed": ["live_quick", "live_hdr", "studio_astro"]},
+        )
+        return
+
+    frames = int(params.get("frames", 4))
+    frames_100 = int(params.get("frames_100", 6 if mode == "studio_astro" else 8))
+    frames_400 = int(params.get("frames_400", 3 if mode == "studio_astro" else 4))
+    n_levels = int(params.get("n_levels", 12))
+    step_mm = float(params.get("step_mm", 0.0400))
+    preload_mm = float(params.get("preload_mm", 0.80))
+    iters = int(params.get("iters", 14))
+    gain = int(params.get("gain", BASE_GAIN))
+    skip = int(params.get("skip", 3))
+    feed_mm_min = float(params.get("feed_mm_min", 240.0))
+    settle_s = float(params.get("settle_s", 0.18))
+    sim_print = _truthy(params.get("simulate_printing", False))
+    preserve_led = _truthy(params.get("preserve_led", False))
+
+    if not (1 <= frames <= 16 and 1 <= frames_100 <= 32 and 1 <= frames_400 <= 16):
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_frame_counts"})
+        return
+    if mode == "studio_astro" and (not (2 <= n_levels <= 24) or step_mm <= 0.0 or preload_mm < 0.0):
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_z_params"})
+        return
+
+    mr = moonraker_query(timeout=4.0)
+    eff_state = "printing" if sim_print else mr["print_state"]
+    if mode == "studio_astro":
+        if eff_state in ("printing", "paused"):
+            _send_json(
+                conn,
+                409,
+                "Conflict",
+                {
+                    "ok": False,
+                    "error": "printer_busy_printing",
+                    "print_state": eff_state,
+                    "message": "studio_astro requires IDLE printer state (Z motion blocked while printing)",
+                },
+            )
+            return
+        if not mr["moonraker_ok"]:
+            _send_json(conn, 503, "Service Unavailable", {"ok": False, "error": "moonraker_unreachable"})
+            return
+        z_init = float(mr["z_mm"])
+        total_drop = preload_mm + (n_levels - 1) * step_mm
+        z_final = round(z_init + total_drop, 4)
+        if z_init < Z_MIN_SAFE_MM or z_final >= Z_MAX_SAFE_MM:
+            _send_json(
+                conn,
+                409,
+                "Conflict",
+                {
+                    "ok": False,
+                    "error": "z_out_of_bounds",
+                    "z_mm": z_init,
+                    "z_final_mm": z_final,
+                    "z_max_mm": Z_MAX_SAFE_MM,
+                },
+            )
+            return
+
+    if not STATE.lock.acquire(blocking=False):
+        _send_json(conn, 409, "Conflict", {"ok": False, "error": "busy", "active_job": STATE.active_job})
+        return
+
+    _, _, cg_lim_mb = get_cgroup_info()
+    roi = _normalize_standalone_roi(params.get("roi"), for_studio=(mode == "studio_astro"), cg_lim_mb=cg_lim_mb)
+
+    t0 = time.monotonic()
+    STATE.active_job = f"standalone_{mode}"
+    stage_dir = os.path.join(TMP_DIR, "standalone")
+    raw_path = os.path.join(stage_dir, "capture.raw")
+    conn.settimeout(360.0)
+    try:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        os.makedirs(stage_dir, exist_ok=True)
+        os.makedirs(LATEST_DIR, exist_ok=True)
+
+        mr = moonraker_query(timeout=4.0)
+        eff_state = "printing" if sim_print else mr["print_state"]
+        if mode == "studio_astro" and eff_state in ("printing", "paused"):
+            _send_json(conn, 409, "Conflict", {"ok": False, "error": "printer_busy_printing"})
+            return
+
+        target_led = None if (preserve_led or eff_state in ("printing", "paused")) else 1.0
+        _prepare_led_if_needed(mr, target_led, settle_s=0.40)
+
+        z_levels = []
+        if mode == "studio_astro":
+            z_init = float(mr["z_mm"])
+            z0 = round(z_init + preload_mm, 4)
+            if preload_mm > 0.0:
+                move_z_down_safe(z0, feed_mm_min=feed_mm_min, settle_s=max(0.25, settle_s))
+            z_levels = [round(z0 + k * step_mm, 4) for k in range(n_levels)]
+
+        # Capture matching stock JPEG BEFORE pausing camera
+        stock_saved = False
+        jpg = fetch_stock_jpeg(timeout=2.5, wait_for_ae=True, last_restore_mono=STATE.last_restore_mono)
+        if jpg:
+            STATE.last_stock_jpeg = jpg
+            with open(os.path.join(LATEST_DIR, "stock_before.jpg"), "wb") as sf:
+                sf.write(jpg)
+            stock_saved = True
+
+        log_event("STANDALONE_CAPTURE_START", mode=mode, roi=roi, n_levels=(n_levels if mode == "studio_astro" else 1))
+        pause_live_camera_for_raw()
+
+        if mode == "live_quick":
+            capture_raw_to_disk(raw_path, VBLANK_100MS, EXP_100MS_ROWS, gain, skip, frames, conn)
+            p100 = os.path.join(stage_dir, "sum_100.bin")
+            _write_accumulated_u16_file(raw_path, frames, p100)
+            if os.path.exists(raw_path):
+                os.unlink(raw_path)
+        elif mode == "live_hdr":
+            capture_raw_to_disk(raw_path, VBLANK_100MS, EXP_100MS_ROWS, gain, skip, frames_100, conn)
+            p100 = os.path.join(stage_dir, "sum_100.bin")
+            _write_accumulated_u16_file(raw_path, frames_100, p100)
+            if os.path.exists(raw_path):
+                os.unlink(raw_path)
+
+            capture_raw_to_disk(raw_path, VBLANK_400MS, EXP_400MS_ROWS, gain, max(3, skip), frames_400, conn)
+            p400 = os.path.join(stage_dir, "sum_400.bin")
+            _write_accumulated_u16_file(raw_path, frames_400, p400)
+            if os.path.exists(raw_path):
+                os.unlink(raw_path)
+        else:
+            for k, zk in enumerate(z_levels):
+                if k > 0:
+                    move_z_down_safe(zk, feed_mm_min=feed_mm_min, settle_s=settle_s)
+                capture_raw_to_disk(raw_path, VBLANK_100MS, EXP_100MS_ROWS, gain, skip, frames_100, conn)
+                _write_accumulated_u16_file(raw_path, frames_100, os.path.join(stage_dir, f"level_{k}_100.bin"))
+                if os.path.exists(raw_path):
+                    os.unlink(raw_path)
+
+                capture_raw_to_disk(raw_path, VBLANK_400MS, EXP_400MS_ROWS, gain, max(3, skip), frames_400, conn)
+                _write_accumulated_u16_file(raw_path, frames_400, os.path.join(stage_dir, f"level_{k}_400.bin"))
+                if os.path.exists(raw_path):
+                    os.unlink(raw_path)
+                malloc_trim()
+            with open(os.path.join(stage_dir, "z_levels.txt"), "w", encoding="utf-8") as zf:
+                for zk in z_levels:
+                    zf.write(f"{zk:.5f}\n")
+
+        t_cap = time.monotonic()
+        # Restore live camera IMMEDIATELY before running on-printer C render!
+        STATE.restore_camera_and_led(reason=f"standalone_{mode}_pre_render")
+        malloc_trim()
+
+        # Remove stale output images from previous standalone runs
+        for stale in ("latest.png", "blue_xray.png", "red_skin.png", "log_br.png", "wisp_sigma.png", "metrics.json"):
+            sp = os.path.join(LATEST_DIR, stale)
+            if os.path.exists(sp):
+                try:
+                    os.unlink(sp)
+                except OSError:
+                    pass
+
+        iq_arg = IQ_JSON_PATH if os.path.isfile(IQ_JSON_PATH) else "none"
+        roi_args = [str(v) for v in roi] if roi is not None else []
+        if mode == "live_quick":
+            cmd = [cli_path, "quick", os.path.join(stage_dir, "sum_100.bin"), str(frames), iq_arg, os.path.join(LATEST_DIR, "latest.png")] + roi_args
+        elif mode == "live_hdr":
+            cmd = [
+                cli_path, "hdr",
+                os.path.join(stage_dir, "sum_100.bin"), str(frames_100),
+                os.path.join(stage_dir, "sum_400.bin"), str(frames_400),
+                iq_arg, LATEST_DIR,
+            ] + roi_args
+        else:
+            cmd = [
+                cli_path, "studio",
+                stage_dir, str(n_levels), str(frames_100), str(frames_400),
+                iq_arg, LATEST_DIR,
+                str(roi[0]), str(roi[1]), str(roi[2]), str(roi[3]),
+                "--iters", str(iters),
+                "--zstep", f"{step_mm:.5f}",
+            ]
+
+        env = dict(os.environ)
+        env["ASTRO_LOG_MEM"] = "1"
+        log_event("STANDALONE_RENDER_START", mode=mode, roi=roi, rss_mb=get_rss_mb())
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=240)
+        if proc.returncode != 0:
+            err_msg = proc.stderr.decode("utf-8", errors="replace")[-400:]
+            raise RuntimeError(f"astroscan_u1_arm64 exited {proc.returncode}: {err_msg}")
+
+        cli_vmhwm_mb = None
+        for line in proc.stderr.decode("utf-8", errors="replace").splitlines():
+            if line.startswith("VmHWM:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    cli_vmhwm_mb = round(int(parts[1]) / 1024.0, 2)
+
+        t_end = time.monotonic()
+        cap_s = round(t_cap - t0, 3)
+        ren_s = round(t_end - t_cap, 3)
+        tot_s = round(t_end - t0, 3)
+
+        metrics = {}
+        metrics_path = os.path.join(LATEST_DIR, "metrics.json")
+        if os.path.isfile(metrics_path):
+            try:
+                with open(metrics_path, "r", encoding="utf-8") as mf:
+                    metrics = json.load(mf)
+            except Exception:
+                metrics = {}
+
+        metrics.update(
+            {
+                "mode": mode,
+                "backend": "on_printer_c",
+                "device": "Snapmaker U1 RK3562 (FTLC ARM64 C)",
+                "roi": roi,
+                "capture_s": cap_s,
+                "render_s": ren_s,
+                "solve_time_ms": round(ren_s * 1000.0, 1),
+                "cli_vmhwm_mb": cli_vmhwm_mb,
+                "daemon_rss_mb": get_rss_mb(),
+                "timing_s": {"capture_s": cap_s, "render_s": ren_s, "total_s": tot_s},
+            }
+        )
+
+        ts_q = int(time.time() * 1000)
+        layer_files = [
+            ("champion_rgb", "latest.png"),
+            ("spectral_blue_xray", "blue_xray.png"),
+            ("spectral_red_skin", "red_skin.png"),
+            ("spectral_log_br", "log_br.png"),
+            ("wisp_sigma_map", "wisp_sigma.png"),
+        ]
+        urls = {}
+        for key, fname in layer_files:
+            if os.path.isfile(os.path.join(LATEST_DIR, fname)):
+                urls[key] = f"/latest/{fname}?t={ts_q}"
+        if stock_saved:
+            urls["stock_before"] = f"/latest/stock_before.jpg?t={ts_q}"
+
+        log_event(
+            "STANDALONE_DONE",
+            mode=mode,
+            capture_s=cap_s,
+            render_s=ren_s,
+            cli_vmhwm_mb=cli_vmhwm_mb,
+            rss_mb=get_rss_mb(),
+        )
+        _send_json(
+            conn,
+            200,
+            "OK",
+            {
+                "ok": True,
+                "mode": mode,
+                "roi": roi,
+                "elapsed_s": tot_s,
+                "capture_s": cap_s,
+                "render_s": ren_s,
+                "cli_vmhwm_mb": cli_vmhwm_mb,
+                "rss_mb": get_rss_mb(),
+                "urls": urls,
+                "metrics_url": f"/latest/metrics.json?t={ts_q}" if os.path.isfile(metrics_path) else None,
+                "metrics": metrics,
+            },
+        )
+    except Exception as e:
+        log_event("STANDALONE_ERROR", mode=mode, err=repr(str(e)))
+        _send_json(conn, 500, "Internal Server Error", {"ok": False, "error": str(e)})
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        if STATE.camera_paused_by_us or STATE.led_modified or STATE.active_proc is not None:
+            STATE.restore_camera_and_led(reason=f"standalone_{mode}_finally")
+        malloc_trim()
+        STATE.active_job = None
+        STATE.lock.release()
+
+
 def _handle_client(conn: socket.socket, _addr) -> None:
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2272,6 +2752,12 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             _send_response(conn, 204, "No Content", "text/plain", b"")
             return
 
+        if method in ("GET", "HEAD") and path in WEB_STATIC_ROUTES:
+            handle_web_static(conn, path, head_only=(method == "HEAD"))
+            return
+        if method in ("GET", "HEAD") and path.startswith("/latest/"):
+            handle_latest_file(conn, path[len("/latest/"):], head_only=(method == "HEAD"))
+            return
         if method == "GET" and path == "/health":
             handle_health(conn)
             return
@@ -2280,6 +2766,15 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             return
         if method == "GET" and path == "/stock_jpeg":
             handle_stock_jpeg(conn, query)
+            return
+
+        if method == "POST" and path == "/render/standalone":
+            try:
+                params = _merge_params(query, body)
+            except ValueError as e:
+                _send_json(conn, 400, "Bad Request", {"ok": False, "error": str(e)})
+                return
+            handle_render_standalone(conn, params)
             return
 
         if method == "POST" and path.startswith("/capture/"):

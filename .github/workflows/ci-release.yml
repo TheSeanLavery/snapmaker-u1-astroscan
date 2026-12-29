@@ -1,5 +1,8 @@
 name: CI & Release Bundles
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main]
@@ -16,12 +19,19 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check shell script syntax (paxx12 overlay)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check shell script & JS module syntax
         run: |
           sh -n paxx12_overlay/install.sh
           sh -n paxx12_overlay/uninstall.sh
           sh -n paxx12_overlay/deploy_ssh.sh
           sh -n paxx12_overlay/overlays/mods/astroscan/etc/init.d/S99astroscan
+          node --check astroscan/web/astroscan_stream.mjs
+          node --check astroscan/web/astroscan_webgpu.mjs
+          node --check astroscan/web/astroscan_wasm.mjs
 
       - name: Check Python syntax & build declarative .b3 plugin
         run: |
@@ -38,7 +48,7 @@ jobs:
       - name: Package paxx12 overlay tarball
         run: |
           mkdir -p dist_release
-          tar -czf dist_release/snapmaker-u1-astroscan-paxx12-overlay.tar.gz u1_daemon paxx12_overlay
+          tar -czf dist_release/snapmaker-u1-astroscan-paxx12-overlay.tar.gz u1_daemon paxx12_overlay astroscan/web
           cp bespok3d_b3/dist/*.b3 dist_release/
           ls -lh dist_release/
 

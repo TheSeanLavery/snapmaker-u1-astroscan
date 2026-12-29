@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "name": "astroscan-u1",
-  "title": "U1 AstroScan 10-bit RAW Capture Agent",
-  "version": "1.0.0",
-  "description": "Lightweight (<12 MB RSS, nice 19, idle I/O) on-printer 10-bit linear RAW Bayer (BA10) capture agent for Snapmaker U1 companion GPU super-resolution, 15-stop HDR, spectral X-ray, and wisp inspection.",
-  "publisher": "PLACEHOLDER",
+  "title": "U1 AstroScan Zero-PC 10-bit RAW Studio (WebGPU + FTLC-WASM + On-Printer C)",
+  "version": "2.0.0",
+  "description": "Zero-PC (<12 MB idle RSS, nice 19, idle I/O) on-printer 10-bit linear RAW Bayer (BA10) capture agent, browser WebGPU/FTLC-WASM compute UI, and standalone FTLC ARM64 C super-resolution/HDR/spectral/wisp engine for Snapmaker U1.",
+  "publisher": "TheSeanLavery",
   "kind": "plugin",
   "adapters": ["snapmaker-u1"],
   "require": [
@@ -19,32 +19,32 @@
       "label": "Bind Address",
       "type": "string",
       "default": "0.0.0.0",
-      "description": "Network interface for AstroScan companion streaming (0.0.0.0 for LAN companion GPU host)"
+      "description": "Network interface for AstroScan Zero-PC Web UI & RAW streaming (0.0.0.0 for LAN access)"
     },
     {
       "key": "PORT",
-      "label": "HTTP Stream Port",
+      "label": "HTTP Port",
       "type": "integer",
       "default": 8290,
       "min": 1024,
       "max": 65535,
-      "description": "Port exposed for AstroScan HTTP/JSON + binary streaming API"
+      "description": "Port exposed for AstroScan Zero-PC WebGPU/WASM Studio UI and RAW capture API"
     },
     {
       "key": "CGROUP_LIMIT_MB",
       "label": "Memory Cap (MB)",
       "type": "integer",
-      "default": 24,
-      "min": 16,
+      "default": 32,
+      "min": 24,
       "max": 48,
-      "description": "Strict cgroup v2 memory cap enforced for the capture daemon"
+      "description": "Strict cgroup v2 memory cap enforced for the capture daemon + on-printer C engine"
     },
     {
       "key": "COMPANION_HOST",
       "label": "Companion GPU Host (Optional)",
       "type": "string",
       "default": "",
-      "description": "Optional Mac/PC companion hostname or IP shown in status"
+      "description": "Optional Mac/PC companion hostname or IP (not required in v2.0.0 Zero-PC mode)"
     }
   ],
   "destinations": [
@@ -55,11 +55,48 @@
       "mode": "0755"
     },
     {
+      "source": "files/astroscan_u1_arm64",
+      "target_class": "companion_service_dir",
+      "filename": "astroscan_u1_arm64",
+      "mode": "0755",
+      "arch": "aarch64"
+    },
+    {
       "source": "files/libba10_accum_aarch64.so",
       "target_class": "companion_service_dir",
       "filename": "libba10_accum_aarch64.so",
       "mode": "0644",
       "arch": "aarch64"
+    },
+    {
+      "source": "files/web/astroscan.html",
+      "target_class": "companion_service_dir",
+      "filename": "web/astroscan.html",
+      "mode": "0644"
+    },
+    {
+      "source": "files/web/astroscan_stream.mjs",
+      "target_class": "companion_service_dir",
+      "filename": "web/astroscan_stream.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "files/web/astroscan_webgpu.mjs",
+      "target_class": "companion_service_dir",
+      "filename": "web/astroscan_webgpu.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "files/web/astroscan_wasm.mjs",
+      "target_class": "companion_service_dir",
+      "filename": "web/astroscan_wasm.mjs",
+      "mode": "0644"
+    },
+    {
+      "source": "files/web/astroscan_core.wasm",
+      "target_class": "companion_service_dir",
+      "filename": "web/astroscan_core.wasm",
+      "mode": "0644"
     },
     {
       "source": "files/astroscan.conf.tmpl",
@@ -90,7 +127,7 @@
       },
       "nice": 19,
       "ionice_class": "idle",
-      "memory_limit_mb": 24,
+      "memory_limit_mb": 32,
       "capture_stdout": true,
       "block_restart_while_printing": true
     }

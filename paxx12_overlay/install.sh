@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MOD_ROOT="$SCRIPT_DIR/overlays/mods/astroscan"
 DAEMON_SRC="$SCRIPT_DIR/../u1_daemon/u1_astroscan_daemon.py"
 ACCEL_SRC="$SCRIPT_DIR/../u1_daemon/libba10_accum_aarch64.so"
+CLI_SRC="$SCRIPT_DIR/../u1_daemon/astroscan_u1_arm64"
+WEB_SRC="$SCRIPT_DIR/../astroscan/web"
 
 # Support running either from repo checkout or standalone extracted overlay
 if [ ! -f "$DAEMON_SRC" ] && [ -f "$MOD_ROOT/usr/local/bin/u1_astroscan_daemon.py" ]; then
@@ -14,14 +16,20 @@ fi
 if [ ! -f "$ACCEL_SRC" ] && [ -f "$MOD_ROOT/usr/local/lib/libba10_accum_aarch64.so" ]; then
     ACCEL_SRC="$MOD_ROOT/usr/local/lib/libba10_accum_aarch64.so"
 fi
+if [ ! -f "$CLI_SRC" ] && [ -f "$MOD_ROOT/usr/local/bin/astroscan_u1_arm64" ]; then
+    CLI_SRC="$MOD_ROOT/usr/local/bin/astroscan_u1_arm64"
+fi
+if [ ! -f "$WEB_SRC/astroscan.html" ] && [ -f "$MOD_ROOT/usr/local/share/astroscan/web/astroscan.html" ]; then
+    WEB_SRC="$MOD_ROOT/usr/local/share/astroscan/web"
+fi
 
 if [ ! -f "$DAEMON_SRC" ]; then
     echo "ERROR: u1_astroscan_daemon.py not found!" >&2
     exit 1
 fi
 
-echo "[astroscan] Installing daemon binary & optional aarch64 C accelerator..."
-mkdir -p /usr/local/bin /usr/local/lib /userdata/.astroscan_tmp /userdata/astroscan/latest
+echo "[astroscan] Installing daemon, FTLC ARM64 standalone engine, and Zero-PC WebGPU/WASM UI..."
+mkdir -p /usr/local/bin /usr/local/lib /usr/local/share/astroscan/web /userdata/.astroscan_tmp /userdata/astroscan/latest
 cp "$DAEMON_SRC" /usr/local/bin/u1_astroscan_daemon.py
 chmod 0755 /usr/local/bin/u1_astroscan_daemon.py
 /usr/bin/python3 -S -OO -m py_compile /usr/local/bin/u1_astroscan_daemon.py >/dev/null 2>&1 || true
@@ -29,6 +37,20 @@ chmod 0755 /usr/local/bin/u1_astroscan_daemon.py
 if [ -f "$ACCEL_SRC" ]; then
     cp "$ACCEL_SRC" /usr/local/lib/libba10_accum_aarch64.so
     chmod 0644 /usr/local/lib/libba10_accum_aarch64.so
+fi
+
+if [ -f "$CLI_SRC" ]; then
+    cp "$CLI_SRC" /usr/local/bin/astroscan_u1_arm64
+    chmod 0755 /usr/local/bin/astroscan_u1_arm64
+fi
+
+if [ -f "$WEB_SRC/astroscan.html" ]; then
+    for wf in astroscan.html astroscan_stream.mjs astroscan_webgpu.mjs astroscan_wasm.mjs astroscan_core.wasm; do
+        if [ -f "$WEB_SRC/$wf" ]; then
+            cp "$WEB_SRC/$wf" "/usr/local/share/astroscan/web/$wf"
+            chmod 0644 "/usr/local/share/astroscan/web/$wf"
+        fi
+    done
 fi
 
 echo "[astroscan] Installing SysV init script /etc/init.d/S99astroscan..."

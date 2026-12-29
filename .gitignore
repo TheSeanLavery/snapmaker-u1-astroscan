@@ -8,5 +8,8 @@ build/
 venv/
 *.raw
 *.npy
+core/astroscan_macos_test
+dist_release/
 !u1_daemon/libba10_accum_aarch64.so
+!u1_daemon/astroscan_u1_arm64
 !bespok3d_b3/dist/*.b3

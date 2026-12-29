@@ -17,10 +17,18 @@ import zipfile
 HERE = pathlib.Path(__file__).resolve().parent
 PLUGIN_DIR = HERE / "astroscan-u1"
 DAEMON_DIR = HERE.parent / "u1_daemon"
+WEB_DIR = HERE.parent / "astroscan" / "web"
 OUT_DIR = HERE / "dist"
 
-MAX_B3_BYTES = 500 * 1024  # 500 KB budget
+MAX_B3_BYTES = 500 * 1024  # 500 KB budget (compressed daemon + FTLC ARM64 + FTLC WASM + WebGPU UI!)
 FORBIDDEN_PATTERNS = ("pip install", "pip3 install", "apt-get", "git clone", "curl | sh")
+WEB_FILES = (
+    "astroscan.html",
+    "astroscan_stream.mjs",
+    "astroscan_webgpu.mjs",
+    "astroscan_wasm.mjs",
+    "astroscan_core.wasm",
+)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -50,10 +58,18 @@ def build_and_validate() -> pathlib.Path:
             rel = p.relative_to(PLUGIN_DIR).as_posix()
             members[rel] = p.read_bytes()
 
-    # Stage shared daemon payload directly into files/
+    # Stage shared daemon payload + FTLC ARM64 CLI + Zero-PC WebGPU/WASM UI into files/
     members["files/u1_astroscan_daemon.py"] = daemon_py.read_bytes()
     if accel_so.is_file():
         members["files/libba10_accum_aarch64.so"] = accel_so.read_bytes()
+    cli_bin = DAEMON_DIR / "astroscan_u1_arm64"
+    if cli_bin.is_file():
+        members["files/astroscan_u1_arm64"] = cli_bin.read_bytes()
+    for wf in WEB_FILES:
+        wp = WEB_DIR / wf
+        if not wp.is_file():
+            raise FileNotFoundError(f"Missing web asset: {wp}")
+        members[f"files/web/{wf}"] = wp.read_bytes()
 
     # Validate every destination source exists in archive
     for dest in manifest["destinations"]:
@@ -70,7 +86,7 @@ def build_and_validate() -> pathlib.Path:
 
     # Validate zero live pip / arbitrary shell commands in all text files
     for rel, raw in members.items():
-        if rel.endswith(".so"):
+        if rel.endswith((".so", ".wasm")) or rel.endswith("astroscan_u1_arm64"):
             continue
         txt = raw.decode("utf-8", errors="ignore").lower()
         for bad in FORBIDDEN_PATTERNS:
@@ -88,7 +104,7 @@ def build_and_validate() -> pathlib.Path:
         for rel in sorted(members.keys()):
             zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED
-            if rel.endswith(".py"):
+            if rel.endswith(".py") or rel.endswith("astroscan_u1_arm64"):
                 zi.external_attr = 0o755 << 16
             else:
                 zi.external_attr = 0o644 << 16

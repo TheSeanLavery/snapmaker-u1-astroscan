@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snapmaker-u1-astroscan"
-version = "1.0.0"
-description = "10-bit RAW Multi-Level Z-Stepped 4x-Vertical Super-Resolution & HDR Studio for Snapmaker U1 (paxx12 addon + Bespok3d .b3 plugin)"
+version = "2.0.0"
+description = "Zero-PC 10-bit RAW Multi-Level Z-Stepped 4x-Vertical Super-Resolution & HDR Studio for Snapmaker U1 (WebGPU + FTLC-WASM + On-Printer ARM64 C)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
@@ -24,4 +24,4 @@ u1-astroscan = "astroscan.__main__:main"
 include = ["astroscan*"]
 
 [tool.setuptools.package-data]
-astroscan = ["web/*.html"]
+astroscan = ["web/*.html", "web/*.mjs", "web/*.wasm"]

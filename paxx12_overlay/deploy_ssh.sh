@@ -14,12 +14,19 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REMOTE_STAGE="/userdata/.astroscan_install_stage"
 
-echo "[deploy] Staging AstroScan overlay + daemon to ${USER}@${HOST}..."
+echo "[deploy] Staging AstroScan overlay + daemon + Zero-PC WebGPU/WASM UI to ${USER}@${HOST}..."
 ssh -o ConnectTimeout=8 "${USER}@${HOST}" "rm -rf '$REMOTE_STAGE' && mkdir -p '$REMOTE_STAGE'"
-tar -C "$REPO_ROOT" -cf - u1_daemon paxx12_overlay | ssh "${USER}@${HOST}" "tar -C '$REMOTE_STAGE' -xf -"
+tar -C "$REPO_ROOT" -cf - u1_daemon paxx12_overlay astroscan/web | ssh "${USER}@${HOST}" "tar -C '$REMOTE_STAGE' -xf -"
 
 echo "[deploy] Running paxx12_overlay/install.sh on ${HOST}..."
 ssh "${USER}@${HOST}" "sh '$REMOTE_STAGE/paxx12_overlay/install.sh' && rm -rf '$REMOTE_STAGE'"
 
 echo "[deploy] Verifying live health endpoint http://${HOST}:8290/health ..."
-curl -fsS "http://${HOST}:8290/health" && echo ""
+for _i in 1 2 3 4 5 6; do
+    if curl -fsS "http://${HOST}:8290/health"; then
+        echo ""
+        break
+    fi
+    sleep 0.5
+done
+echo "[deploy] Open Zero-PC AstroScan Studio at: http://${HOST}/astroscan/ (or http://${HOST}:8290/)"

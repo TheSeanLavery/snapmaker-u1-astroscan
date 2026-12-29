@@ -5,7 +5,7 @@
   "working_dir_class": "companion_service_dir",
   "nice": 19,
   "ionice_class": "idle",
-  "memory_limit_mb": 24,
+  "memory_limit_mb": 32,
   "tmp_dir": "/userdata/.astroscan_tmp",
   "forbid_dev_shm": true,
   "healthcheck": {

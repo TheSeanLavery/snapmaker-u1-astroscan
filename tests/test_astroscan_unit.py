@@ -30,7 +30,7 @@ class TestAstroScanStandalone(unittest.TestCase):
 
     def test_daemon_safety_flags_in_init_script(self) -> None:
         txt = (REPO / "paxx12_overlay" / "overlays" / "mods" / "astroscan" / "etc" / "init.d" / "S99astroscan").read_text()
-        self.assertIn("cgroup_limit 24M", txt)
+        self.assertIn("cgroup_limit 32M", txt)
         self.assertIn("limits_enter astroscan", txt)
         self.assertIn("-N 19", txt)
         self.assertIn("ionice", txt)
@@ -39,9 +39,73 @@ class TestAstroScanStandalone(unittest.TestCase):
     def test_b3_builder_passes(self) -> None:
         r = subprocess.run([sys.executable, str(REPO / "bespok3d_b3" / "build_b3.py")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        b3 = REPO / "bespok3d_b3" / "dist" / "astroscan-u1-1.0.0.b3"
+        b3 = REPO / "bespok3d_b3" / "dist" / "astroscan-u1-2.0.0.b3"
         self.assertTrue(b3.is_file())
         self.assertLess(b3.stat().st_size, 500 * 1024)
+
+    def test_ftlc_binaries_present_and_valid(self) -> None:
+        wasm = REPO / "astroscan" / "web" / "astroscan_core.wasm"
+        self.assertTrue(wasm.is_file(), "Missing FTLC-compiled astroscan_core.wasm")
+        wbytes = wasm.read_bytes()
+        self.assertEqual(wbytes[:4], b"\x00asm", "Invalid WebAssembly magic header")
+        self.assertGreater(len(wbytes), 40_000)
+
+        arm64 = REPO / "u1_daemon" / "astroscan_u1_arm64"
+        self.assertTrue(arm64.is_file(), "Missing FTLC-compiled astroscan_u1_arm64")
+        ebytes = arm64.read_bytes()
+        self.assertEqual(ebytes[:4], b"\x7fELF", "Invalid ELF magic header")
+        # ELF64 little-endian e_machine at bytes 18..20 == 183 (EM_AARCH64)
+        self.assertEqual(int.from_bytes(ebytes[18:20], "little"), 183)
+
+    def test_daemon_zero_pc_static_web_and_wasm_mime(self) -> None:
+        import socket
+        sys.path.insert(0, str(REPO / "u1_daemon"))
+        import u1_astroscan_daemon as d
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+        stop_ev = threading.Event()
+
+        def _serve_loop() -> None:
+            srv.settimeout(0.1)
+            while not stop_ev.is_set():
+                try:
+                    c, a = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                d._handle_client(c, a)
+
+        t = threading.Thread(target=_serve_loop, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn("text/html", r.headers.get("Content-Type", ""))
+                html = r.read().decode("utf-8")
+                self.assertIn("ZERO-INSTALL STUDIO", html)
+                self.assertIn("btn-be-webgpu", html)
+
+            req_head = urllib.request.Request(f"http://127.0.0.1:{port}/astroscan_core.wasm", method="HEAD")
+            with urllib.request.urlopen(req_head, timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "application/wasm")
+                self.assertGreater(int(r.headers.get("Content-Length", "0")), 40_000)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+                h = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(h["version"], "2.0.0")
+                self.assertTrue(h["web_ui_available"])
+                self.assertTrue(h["wasm_available"])
+                self.assertTrue(h["zero_pc_ready"])
+        finally:
+            stop_ev.set()
+            srv.close()
+            t.join(timeout=2)
 
     def test_engine_uncalibrated_fallback_and_quick_decode(self) -> None:
         from astroscan import engine as ae

@@ -1,12 +1,26 @@
-# Snapmaker U1 AstroScan
+# Snapmaker U1 AstroScan (`v2.0.0` — 100% Zero-PC!)
 
-**Turn the built-in 2 MP MIPI-CSI2 camera inside your Snapmaker U1 into a 10-bit RAW, 15-stop HDR, `4×`-vertical super-resolution macro microscope — with `< 12 MB` RAM on the printer (`nice 19`, idle I/O, `24 MB` cgroup) and zero AI hallucination.**
+**Turn the built-in 2 MP MIPI-CSI2 camera inside your Snapmaker U1 into a 10-bit RAW, 15-stop HDR, `4×`-vertical super-resolution macro microscope — served straight from the printer (`http://<U1_IP>/astroscan/`) with Browser WebGPU Compute, automatic FTLC-WASM fallback, and 100% On-Printer Standalone Native ARM64 C (`< 12 MB` idle RSS, `nice 19`, idle I/O, zero PC required!).**
 
 > 📖 **Full Technical Deep-Dive Article (Medium / Substack / HN):** [docs/article/ARTICLE_MEDIUM.md](docs/article/ARTICLE_MEDIUM.md) · **Community Posts:** [docs/article/SOCIAL_POSTS.md](docs/article/SOCIAL_POSTS.md)
 
+![Zero-PC Browser WebGPU AstroScan Studio Served Directly From Snapmaker U1](docs/images/v2_zero_pc_webgpu_studio.jpg)
+
 ![Before vs After: Stock U1 JPEG vs AstroScan 4x-V RAW HDR](docs/article/media/fig1_before_after_banner.jpg)
 
-![Snapmaker U1 AstroScan Live Studio UI](docs/images/hero_studio_ui.jpg)
+---
+
+## What's New in `v2.0.0`: True Zero-PC / Cross-Platform Compute (FTLC + WebGPU + WASM + On-Printer C)
+
+**No Mac, no Python, no PyTorch, and no companion app required.** Install one **`264 KB`** `paxx12` addon or `.b3` plugin on your Snapmaker U1, then open **`http://<YOUR_U1_IP>/astroscan/`** (or `http://<YOUR_U1_IP>:8290/`) from **any** Windows, macOS, Linux, iOS, or Android browser:
+
+| Compute Backend | Where It Runs | Live HDR (`1920×1080`) | Studio `4×`-V (`320×320` → `1280×1280` + Spectral + Wisp σ-Map) | Peak Printer RAM | Best For |
+|---|---|---:|---:|---:|---|
+| **🚀 WebGPU Compute (`18` WGSL Shaders)** | Browser GPU (Apple Metal, Windows D3D12, Linux Vulkan) | **`0.53 s`** (`525 ms`) | **`1.07 s`** (`1067 ms`) | `12.2 MB` | Fastest interactive studio (`https://` or `localhost`) |
+| **🧩 FTLC-WASM (`astroscan_core.wasm`, `140 KB`)** | Browser CPU (auto-fallback, zero flags on plain HTTP!) | **`2.39 s`** (`2390 ms`) | **`4.98 s`** (`4978 ms`) | `12.3 MB` | Works everywhere out-of-the-box on `http://<U1_IP>/astroscan/` |
+| **🖨 On-Printer Native C (`astroscan_u1_arm64`, `184 KB`)** | Directly on U1 RK3562 Cortex-A53 (`POST /render/standalone`) | **`5.38 s`** (`6.88 MB` C peak) | **`27.89 s`** (`15.68 MB` C peak, `0%` crush) | `12.2 MB` idle (`< 28 MB` combined) | Phones, tablets, Fluidd embeds, automated Klipper snapshots |
+
+*Both `astroscan_core.wasm` and `astroscan_u1_arm64` are compiled from a single zero-dependency C23 source ([core/astroscan_core.c](core/astroscan_core.c)) using [FTLC (`0.5.5`, Faster Than Light Compiler)](https://github.com/rysana-os/ftlc).*
 
 ---
 
@@ -34,8 +48,9 @@ Designed from day one to **never** cause a Klipper `Timer too close` or OOM mid-
 
 | Metric | Measured on Live Snapmaker U1 |
 |---|---|
-| **Daemon RSS (`VmRSS`)** | **`11.7 MB` idle → `12.28 MB` peak mid-capture** |
-| **Cgroup Memory Cap** | Hard-capped at **`24.0 MB`** (`limits_enter astroscan 24M`, `~6.9 MB` steady) |
+| **Daemon RSS (`VmRSS`)** | **`11.8 MB` idle → `12.3 MB` peak during RAW streaming** |
+| **On-Printer Native C Peak (`VmHWM`)** | **`1.77 MB`** (Quick) / **`6.88 MB`** (1080p HDR) / **`15.68 MB`** (4×-V Studio) |
+| **Cgroup Memory Cap** | Hard-capped at **`32.0 MB`** (`limits_enter astroscan 32M`, `~6.8 MB` steady; auto-adapts ROI if `24M`) |
 | **CPU & Disk Scheduling** | **`nice -n 19`** + **`ionice -c 3`** (idle I/O class, always yields to Klipper) |
 | **`/dev/shm` Usage** | **`0 B`** (streams via `O_DIRECT` on `/userdata` + `POSIX_FADV_DONTNEED`, auto-cleaned) |
 | **C Accelerator** | `4.6 KB` native `aarch64` `libba10_accum_aarch64.so` (auto-falls back to pure Python) |
@@ -79,14 +94,22 @@ cp u1_daemon/libba10_accum_aarch64.so /path/to/SnapmakerU1-Extended-Firmware/ove
 Includes `/etc/init.d/S99astroscan` (`fake-service` + `limits_enter astroscan 24M` + `nice -n 19` + `ionice -c 3`), Nginx `/astroscan/` reverse proxy, `extended2.cfg` snippet, and optional Klipper `astroscan.cfg` macros.
 
 ### Option 3: Bespok3d (`.b3`) Declarative Plugin (Stock Firmware Safe)
-Grab **`bespok3d_b3/dist/astroscan-u1-1.0.0.b3`** (`27 KB`, SHA-256 checksummed, zero live `pip`, zero reflashing) — or rebuild it anytime with:
+Grab **`bespok3d_b3/dist/astroscan-u1-2.0.0.b3`** (`264 KB`, includes daemon + FTLC ARM64 C + FTLC-WASM + WebGPU Studio UI, SHA-256 checksummed, zero live `pip`, zero reflashing) — or rebuild it anytime with:
 ```bash
 python3 bespok3d_b3/build_b3.py
 ```
 
+### Open the Zero-PC Studio UI (No Companion Install Needed!)
+Once installed on your Snapmaker U1, simply open:
+- **`http://<YOUR_U1_IP>/astroscan/`** (via Nginx — auto-loads **FTLC-WASM** on plain HTTP, or **WebGPU** over HTTPS / `localhost` port-forward!)
+- **`http://<YOUR_U1_IP>:8290/`** (direct to daemon)
+- Or switch the top-left **Compute Backend** toggle to **`🖨 On-Printer C`** to run the entire physics solver directly on the U1's RK3562 CPU (`POST /render/standalone`).
+
 ---
 
-## Running the Companion Studio App (Mac / PC)
+## Optional: Python Companion App (Mac / PC)
+
+Not required in `v2.0.0`, but still supported if you want headless Python/PyTorch MPS/CUDA batch scripting or local disk scan history:
 
 Install and launch on Apple Silicon (Metal MPS GPU), NVIDIA CUDA, or CPU:
 

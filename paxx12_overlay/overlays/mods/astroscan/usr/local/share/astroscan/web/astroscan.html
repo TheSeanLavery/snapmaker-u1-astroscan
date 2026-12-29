@@ -1,0 +1,2379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>Snapmaker U1 — AstroScan Studio (Zero-Install WebGPU + FTLC-WASM)</title>
+<style>
+  :root {
+    --bg:#070b11; --surface:#0c131e; --surface2:#111b2a; --surface3:#162336;
+    --border:#1e2e44; --border2:#2b4263;
+    --text:#ebf3fd; --muted:#869eb8; --dim:#5c7490;
+    --accent:#38e8ff; --accent2:#7c5cff; --ok:#4be88c;
+    --warn:#ffaa33; --bad:#ff4568;
+  }
+  * { box-sizing:border-box; }
+  html, body {
+    margin:0; width:100%; height:100%; overflow:hidden;
+    background:var(--bg); color:var(--text);
+    font:12.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    user-select:none;
+  }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  .shell { display:flex; flex-direction:column; width:100vw; height:100vh; }
+
+  /* ── Top Telemetry & Safety Strip ───────────────────────────────────────── */
+  .topbar {
+    min-height:48px; flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap;
+    gap:7px; padding:6px 12px;
+    background:rgba(10,16,26,.98); border-bottom:1px solid var(--border); z-index:30;
+  }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:750; font-size:13.5px; white-space:nowrap; letter-spacing:-.01em; }
+  .brand-tag {
+    font:700 9.5px/1 ui-monospace,monospace; letter-spacing:.06em; padding:3px 6px; border-radius:4px;
+    background:rgba(56,232,255,.14); border:1px solid rgba(56,232,255,.4); color:var(--accent);
+  }
+  .dot-live { width:9px; height:9px; border-radius:50%; background:var(--muted); flex:0 0 auto; transition:.2s; }
+  .dot-live.ok { background:var(--ok); box-shadow:0 0 10px var(--ok); }
+  .dot-live.busy { background:var(--accent); box-shadow:0 0 10px var(--accent); animation:pulse .9s infinite alternate; }
+  .dot-live.warn { background:var(--warn); box-shadow:0 0 10px var(--warn); }
+  .dot-live.bad { background:var(--bad); box-shadow:0 0 10px var(--bad); }
+  @keyframes pulse { from { opacity:.6; } to { opacity:1; } }
+
+  .sep { width:1px; height:20px; background:var(--border); flex:0 0 1px; }
+  .spacer { flex:1 1 auto; }
+
+  .pill {
+    display:inline-flex; align-items:center; gap:6px;
+    font:600 11px/1.1 ui-monospace,monospace; padding:5px 10px; border-radius:999px;
+    background:#0b1320; border:1px solid var(--border); color:var(--muted); white-space:nowrap;
+  }
+  .pill.ok { border-color:rgba(75,232,140,.42); color:var(--ok); background:rgba(75,232,140,.08); }
+  .pill.cyan { border-color:rgba(56,232,255,.45); color:#a8f4ff; background:rgba(56,232,255,.09); }
+  .pill.purple { border-color:rgba(124,92,255,.55); color:#cbbdff; background:rgba(124,92,255,.14); }
+  .pill.warn { border-color:rgba(255,170,51,.55); color:#ffd280; background:rgba(255,170,51,.12); }
+  .pill.bad { border-color:rgba(255,69,104,.65); color:#ff9eb0; background:rgba(255,69,104,.16); }
+  .pill.clickable { cursor:pointer; transition:.12s; }
+  .pill.clickable:hover { filter:brightness(1.18); transform:translateY(-0.5px); }
+
+  /* Buttons */
+  .btn {
+    background:#132033; border:1px solid #263b57; color:var(--text); border-radius:6px;
+    padding:5px 10px; font:600 11.5px/1.2 inherit; cursor:pointer; white-space:nowrap;
+    transition:.12s; display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  }
+  .btn:hover:not(:disabled) { background:#1b2d46; border-color:#446794; }
+  .btn:disabled { opacity:.42; cursor:not-allowed; }
+  .btn.active { background:rgba(56,232,255,.18); border-color:var(--accent); color:var(--accent); }
+  .btn.primary {
+    background:linear-gradient(135deg, rgba(56,232,255,.24), rgba(124,92,255,.26));
+    border-color:var(--accent); color:#eaffff; font-weight:700;
+  }
+  .btn.primary:hover:not(:disabled) {
+    background:linear-gradient(135deg, rgba(56,232,255,.34), rgba(124,92,255,.38));
+    box-shadow:0 0 18px rgba(56,232,255,.22);
+  }
+  .btn.ok { background:rgba(75,232,140,.15); border-color:rgba(75,232,140,.55); color:var(--ok); }
+  .btn.warn { background:rgba(255,170,51,.16); border-color:rgba(255,170,51,.58); color:#ffd280; }
+  .btn.sm { padding:3px 7px; font-size:10.5px; border-radius:5px; }
+  .seg { display:inline-flex; background:#080e18; border:1px solid var(--border); border-radius:7px; padding:2px; gap:2px; }
+  .seg .btn { border-color:transparent; background:transparent; padding:4px 8px; }
+  .seg .btn:hover:not(:disabled) { background:#132033; }
+  .seg .btn.active { background:rgba(56,232,255,.18); border-color:rgba(56,232,255,.65); color:var(--accent); }
+
+  /* ── Workspace Layout ───────────────────────────────────────────────────── */
+  .workspace { flex:1 1 auto; display:flex; min-height:0; overflow:hidden; }
+
+  /* Left Control Panel */
+  .left-panel {
+    width:362px; flex:0 0 362px; background:var(--surface); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; gap:8px; padding:9px; overflow-y:auto;
+    scrollbar-width:thin; scrollbar-color:#263954 transparent;
+  }
+  .panel-sec {
+    background:var(--surface2); border:1px solid var(--border); border-radius:9px;
+    padding:9px 10px; display:flex; flex-direction:column; gap:7px;
+  }
+  .sec-hdr {
+    display:flex; align-items:center; justify-content:space-between; gap:6px;
+    font:700 10px/1 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.07em; color:var(--muted);
+  }
+
+  /* Compute Backend Selector */
+  .backend-grid { display:grid; grid-template-columns:1fr 1fr; gap:4px; }
+  .backend-btn {
+    background:#09101a; border:1px solid #1e2f47; color:var(--muted); border-radius:6px;
+    padding:5px 7px; font:600 10.5px/1.2 ui-monospace,monospace; cursor:pointer;
+    text-align:left; transition:.12s; display:flex; align-items:center; justify-content:space-between; gap:4px;
+  }
+  .backend-btn:hover:not(:disabled) { border-color:#3b5e87; color:var(--text); }
+  .backend-btn.active {
+    background:rgba(56,232,255,.13); border-color:var(--accent); color:#d8f9ff;
+    box-shadow:0 0 0 1px rgba(56,232,255,.22) inset;
+  }
+  .backend-btn:disabled { opacity:.38; cursor:not-allowed; }
+  .backend-sub {
+    font:500 10px/1.25 ui-monospace,monospace; color:var(--muted);
+    background:#09101a; border:1px solid #1b2a3e; border-radius:6px; padding:5px 7px;
+    display:flex; align-items:center; justify-content:space-between; gap:6px;
+  }
+
+  /* Mode Cards */
+  .mode-list { display:flex; flex-direction:column; gap:6px; }
+  .mode-card {
+    background:#0a121d; border:1px solid #1e2f47; border-radius:8px; padding:8px 9px;
+    display:flex; flex-direction:column; gap:4px; cursor:pointer; transition:.14s; position:relative;
+  }
+  .mode-card:hover:not(.locked) { border-color:#3b5e87; background:#0f1b2c; }
+  .mode-card.selected {
+    border-color:var(--accent); background:rgba(56,232,255,.08);
+    box-shadow:0 0 0 1px rgba(56,232,255,.25) inset;
+  }
+  .mode-card.locked {
+    opacity:.52; cursor:not-allowed; border-color:rgba(255,69,104,.35); background:#110d14;
+  }
+  .mc-top { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .mc-title { font:700 12px/1.2 inherit; color:var(--text); display:flex; align-items:center; gap:5px; }
+  .mc-badge {
+    font:700 9px/1 ui-monospace,monospace; padding:3px 6px; border-radius:999px;
+    letter-spacing:.04em; white-space:nowrap;
+  }
+  .mc-badge.safe { background:rgba(75,232,140,.14); color:var(--ok); border:1px solid rgba(75,232,140,.38); }
+  .mc-badge.idle { background:rgba(56,232,255,.13); color:var(--accent); border:1px solid rgba(56,232,255,.35); }
+  .mc-badge.locked { background:rgba(255,69,104,.18); color:#ff8da3; border:1px solid rgba(255,69,104,.48); }
+  .mc-badge.cal { background:rgba(255,170,51,.14); color:#ffd280; border:1px solid rgba(255,170,51,.4); }
+  .mc-meta { font:500 10.5px/1.3 inherit; color:var(--muted); }
+  .mc-opts {
+    display:flex; align-items:center; gap:5px; margin-top:4px; padding-top:5px;
+    border-top:1px solid rgba(36,56,82,.65); flex-wrap:wrap;
+  }
+
+  .run-row { display:flex; gap:6px; align-items:center; }
+  .run-btn { width:100%; padding:9px 12px; font-size:12.5px; border-radius:8px; }
+  .qa-toggle {
+    display:flex; align-items:center; justify-content:space-between; gap:6px;
+    font:600 10.5px/1.2 ui-monospace,monospace; color:var(--muted);
+    padding:4px 7px; border-radius:6px; background:#09101a; border:1px solid #1b2a3e;
+  }
+  .qa-toggle label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+  .qa-toggle input { accent-color:var(--bad); cursor:pointer; }
+
+  /* Interactive ROI Mini Selector */
+  .roi-box-wrap {
+    position:relative; width:100%; aspect-ratio:16/9; background:#05080d;
+    border-radius:7px; overflow:hidden; border:1px solid #22354f; cursor:crosshair;
+  }
+  canvas#roi-canvas { width:100%; height:100%; display:block; }
+  .roi-overlay-tag {
+    position:absolute; top:5px; left:6px; font:700 9.5px/1 ui-monospace,monospace;
+    padding:3px 6px; border-radius:4px; background:rgba(7,11,17,.82);
+    border:1px solid rgba(56,232,255,.35); color:var(--accent); pointer-events:none;
+  }
+  .roi-stats {
+    display:grid; grid-template-columns:1fr 1fr; gap:5px;
+    font:600 10.5px/1.25 ui-monospace,monospace;
+  }
+  .roi-stat {
+    background:#09101a; border:1px solid #1b2a3e; border-radius:6px; padding:5px 7px;
+    display:flex; flex-direction:column; gap:2px;
+  }
+  .roi-stat span:first-child { font-size:9px; color:var(--muted); text-transform:uppercase; }
+  .roi-stat span:last-child { color:#d8ecff; }
+  .roi-presets { display:flex; gap:4px; flex-wrap:wrap; }
+
+  /* Pipeline Progress */
+  .pipe-steps { display:grid; grid-template-columns:repeat(5, 1fr); gap:4px; }
+  .pipe-step {
+    background:#09101a; border:1px solid #1b2a3e; border-radius:6px; padding:5px 4px;
+    display:flex; flex-direction:column; align-items:center; gap:3px; text-align:center;
+    font:600 9px/1.15 ui-monospace,monospace; color:var(--dim); transition:.18s;
+  }
+  .pipe-step .ps-dot { width:7px; height:7px; border-radius:50%; background:#22344c; }
+  .pipe-step.active { border-color:var(--accent); color:var(--accent); background:rgba(56,232,255,.09); }
+  .pipe-step.active .ps-dot { background:var(--accent); box-shadow:0 0 8px var(--accent); animation:pulse .7s infinite alternate; }
+  .pipe-step.done { border-color:rgba(75,232,140,.45); color:var(--ok); background:rgba(75,232,140,.08); }
+  .pipe-step.done .ps-dot { background:var(--ok); }
+  .pipe-step.err { border-color:rgba(255,69,104,.6); color:#ff8da3; background:rgba(255,69,104,.1); }
+  .pipe-step.err .ps-dot { background:var(--bad); }
+
+  .prog-track { width:100%; height:6px; border-radius:999px; background:#09101a; border:1px solid #1b2a3e; overflow:hidden; }
+  .prog-fill { height:100%; width:0%; border-radius:999px; background:linear-gradient(90deg, var(--accent), var(--ok)); transition:width .25s ease; }
+  .prog-row { display:flex; align-items:center; justify-content:space-between; gap:6px; font:600 10.5px/1.25 ui-monospace,monospace; color:#c8dff5; }
+  .err-banner {
+    display:none; padding:7px 9px; border-radius:7px;
+    background:rgba(255,69,104,.14); border:1px solid rgba(255,69,104,.55);
+    color:#ffb0c0; font:600 11px/1.35 inherit;
+  }
+  .err-banner.show { display:block; }
+
+  /* ── Right Main Studio Column ───────────────────────────────────────────── */
+  .studio-col { flex:1 1 auto; display:flex; flex-direction:column; min-width:0; min-height:0; }
+
+  /* Viewport Toolbar */
+  .vp-toolbar {
+    min-height:42px; flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap;
+    gap:6px; padding:5px 10px; background:#09101a; border-bottom:1px solid var(--border);
+  }
+  .layer-tabs { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+  .ltab {
+    background:#0e1726; border:1px solid #22354e; color:#9eb7d1; border-radius:6px;
+    padding:4px 8px; font:600 11px/1.2 inherit; cursor:pointer; transition:.12s;
+    display:inline-flex; align-items:center; gap:4px;
+  }
+  .ltab:hover:not(:disabled) { border-color:#446794; color:var(--text); }
+  .ltab.active { background:rgba(56,232,255,.17); border-color:var(--accent); color:var(--accent); }
+  .ltab:disabled { opacity:.32; cursor:not-allowed; }
+  .ltab .ldot { width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.75; }
+
+  /* Studio Canvas Area */
+  .viewport-wrap {
+    flex:1 1 auto; position:relative; min-height:0; overflow:hidden;
+    background:radial-gradient(ellipse at 50% 45%, #111c2d 0%, #060a10 82%);
+  }
+  canvas#studio-canvas { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; }
+  canvas#studio-canvas.panning { cursor:grabbing; }
+  canvas#studio-canvas.wiping { cursor:ew-resize; }
+  canvas#studio-canvas.drawing { cursor:crosshair; }
+
+  .vp-badge {
+    position:absolute; top:10px; padding:5px 10px; border-radius:7px;
+    background:rgba(7,12,20,.86); backdrop-filter:blur(8px);
+    border:1px solid rgba(43,66,99,.85); font:700 10.5px/1.2 ui-monospace,monospace;
+    color:#d8ecff; pointer-events:none; z-index:10;
+  }
+  .vp-badge.left { left:12px; border-color:rgba(255,170,51,.5); color:#ffd280; }
+  .vp-badge.right { right:12px; border-color:rgba(56,232,255,.55); color:var(--accent); }
+  .vp-badge.center {
+    left:50%; transform:translateX(-50%); top:10px;
+    border-color:rgba(75,232,140,.55); color:var(--ok); display:none;
+  }
+  .vp-badge.center.show { display:flex; align-items:center; gap:6px; }
+  .vp-warn-float {
+    position:absolute; top:44px; left:50%; transform:translateX(-50%);
+    padding:5px 11px; border-radius:7px; display:none; z-index:12;
+    background:rgba(255,170,51,.18); border:1px solid rgba(255,170,51,.65);
+    color:#ffe0a3; font:600 11px/1.25 inherit; backdrop-filter:blur(8px);
+  }
+  .vp-warn-float.show { display:flex; align-items:center; gap:8px; }
+
+  .vp-hint {
+    position:absolute; bottom:10px; right:12px; z-index:10; pointer-events:none;
+    font:500 10.5px/1.2 ui-monospace,monospace; color:var(--muted);
+    background:rgba(8,14,22,.82); border:1px solid rgba(30,46,68,.85);
+    border-radius:6px; padding:4px 8px;
+  }
+
+  /* Metrics Strip */
+  .metrics-bar {
+    flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+    padding:6px 10px; background:#0a111c; border-top:1px solid var(--border);
+  }
+  .m-chip {
+    background:#0e1726; border:1px solid #1e2f47; border-radius:7px; padding:4px 9px;
+    display:flex; flex-direction:column; gap:1px; min-width:98px;
+  }
+  .m-lbl { font:700 9px/1 ui-monospace,monospace; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .m-val { font:700 12.5px/1.2 ui-monospace,monospace; color:var(--text); }
+  .m-val.ok { color:var(--ok); }
+  .m-val.cyan { color:var(--accent); }
+  .m-val.warn { color:var(--warn); }
+
+  /* Bottom Scan History Filmstrip */
+  .history-strip {
+    height:112px; flex:0 0 112px; background:var(--surface); border-top:1px solid var(--border);
+    display:flex; flex-direction:column; padding:6px 10px; gap:5px;
+  }
+  .hist-hdr {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+    font:700 10px/1 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.07em; color:var(--muted);
+  }
+  .hist-scroll {
+    flex:1 1 auto; display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden;
+    padding-bottom:2px; scrollbar-width:thin; scrollbar-color:#263954 transparent;
+  }
+  .hist-empty {
+    display:flex; align-items:center; color:var(--dim); font:500 11.5px/1.3 inherit; padding:0 6px;
+  }
+  .hist-card {
+    flex:0 0 218px; background:#0b1320; border:1px solid #1f3149; border-radius:8px;
+    display:flex; gap:8px; padding:5px; cursor:pointer; transition:.12s; overflow:hidden;
+  }
+  .hist-card:hover { border-color:#446794; background:#101c2e; }
+  .hist-card.active { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,232,255,.3) inset; background:#101f33; }
+  .hist-thumb {
+    width:82px; height:100%; flex:0 0 82px; border-radius:5px; object-fit:cover;
+    background:#05080d; border:1px solid #1b2b40;
+  }
+  .hist-info { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; justify-content:space-between; gap:2px; }
+  .ip-form {
+    display:inline-flex; align-items:center; gap:5px;
+    background:#101522; border:1px solid var(--border); border-radius:999px;
+    padding:2px 4px 2px 9px;
+  }
+  .ip-form input {
+    width:136px; background:transparent; border:none; outline:none; color:var(--text);
+    font:600 10.5px/1.2 ui-monospace,monospace;
+  }
+  .ip-form button {
+    background:#182235; border:1px solid var(--border); color:var(--accent);
+    border-radius:999px; padding:3px 9px; cursor:pointer;
+    font:700 10px/1.1 ui-monospace,monospace;
+  }
+  .ip-form button:hover { border-color:var(--accent); color:#fff; }
+  .hist-mode { font:700 10px/1.1 ui-monospace,monospace; color:var(--accent); text-transform:uppercase; }
+  .hist-id { font:600 10.5px/1.15 ui-monospace,monospace; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .hist-sub { font:500 9.5px/1.2 ui-monospace,monospace; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- ── Top Telemetry & Safety Strip ──────────────────────────────────── -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot-live" id="conn-dot"></span>
+      <span>Snapmaker U1 AstroScan</span>
+      <span class="brand-tag">ZERO-INSTALL STUDIO</span>
+    </div>
+    <div class="sep"></div>
+
+    <form class="ip-form" id="form-u1-ip" title="Snapmaker U1 LAN IP or hostname (port 8290)">
+      <input id="input-u1-ip" type="text" placeholder="snapmaker-u1.local" aria-label="Snapmaker U1 IP" />
+      <button type="submit" id="btn-u1-connect">Connect</button>
+    </form>
+    <span class="pill" id="pill-conn">U1 Daemon: Detecting…</span>
+    <span class="pill" id="pill-printer-state">STATE: --</span>
+    <span class="pill cyan" id="pill-z">Z: --.-- mm</span>
+    <span class="pill" id="pill-daemon" title="On-printer u1_astroscan_daemon footprint (24 MB cgroup cap, nice 19, idle I/O)">RSS: -- / 24 MB | nice -- | --</span>
+
+    <div class="spacer"></div>
+    <button class="pill purple clickable" id="pill-backend" title="Active compute backend — click to cycle Auto / WebGPU / FTLC-WASM / On-Printer C">⚡ Compute: Detecting…</button>
+    <button class="pill warn clickable" id="btn-cal-badge" title="Calibration status — click to run Dark Calibration">⚠ Checking Calibration…</button>
+  </header>
+
+  <!-- ── Main Workspace ────────────────────────────────────────────────── -->
+  <div class="workspace">
+    <!-- Left Control Panel -->
+    <aside class="left-panel">
+      <!-- Compute Backend Selector -->
+      <section class="panel-sec">
+        <div class="sec-hdr">
+          <span>Compute Backend</span>
+          <span class="mono" id="lbl-transport" style="font-size:9.5px;color:var(--ok)">DIRECT U1</span>
+        </div>
+        <div class="backend-grid" id="backend-grid">
+          <button class="backend-btn active" data-backend="auto" title="Auto: WebGPU GPU when available, automatic FTLC-WASM fallback">
+            <span>⚡ Auto</span><span id="tag-auto" style="color:var(--accent)">GPU</span>
+          </button>
+          <button class="backend-btn" data-backend="webgpu" id="btn-be-webgpu" title="Pure browser WebGPU Compute (WGSL) — macOS Metal / Windows D3D12 / Linux Vulkan">
+            <span>🚀 WebGPU (GPU)</span><span id="tag-webgpu">--</span>
+          </button>
+          <button class="backend-btn" data-backend="wasm" id="btn-be-wasm" title="Zero-dependency FTLC-WASM CPU engine (with exact JS mirror fallback)">
+            <span>🧩 FTLC-WASM</span><span id="tag-wasm">CPU</span>
+          </button>
+          <button class="backend-btn" data-backend="printer" id="btn-be-printer" title="Standalone On-Printer C (RK3562 POST /render/standalone) — zero client compute, works on any phone!">
+            <span>🖨 On-Printer C</span><span id="tag-printer">U1</span>
+          </button>
+        </div>
+        <div class="backend-sub">
+          <span id="lbl-gpu-adapter" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Detecting GPU / WASM…</span>
+          <span id="lbl-last-ms" style="color:var(--accent);flex:0 0 auto">-- ms</span>
+        </div>
+      </section>
+
+      <!-- Mode Selector -->
+      <section class="panel-sec">
+        <div class="sec-hdr">
+          <span>Capture Mode</span>
+          <span class="mono" id="lbl-cam-owner" style="font-size:9.5px;color:var(--accent)">CAM: --</span>
+        </div>
+
+        <div class="mode-list" id="mode-list">
+          <div class="mode-card" data-mode="live_quick" id="card-live_quick">
+            <div class="mc-top">
+              <span class="mc-title">⚡ Live Quick RAW</span>
+              <span class="mc-badge safe">SAFE MID-PRINT</span>
+            </div>
+            <div class="mc-meta">~2s · 0 Z-move · 4× Base-ISO 10-bit RAW stack (&lt;20 ms WebGPU solve)</div>
+          </div>
+
+          <div class="mode-card" data-mode="live_hdr" id="card-live_hdr">
+            <div class="mc-top">
+              <span class="mc-title">🌈 Live 15-Stop HDR</span>
+              <span class="mc-badge safe">SAFE MID-PRINT</span>
+            </div>
+            <div class="mc-meta">~6s · 0 Z-move · Bloom-safe 100ms+400ms MVUE HDR + Spectral X-Ray</div>
+          </div>
+
+          <div class="mode-card selected" data-mode="studio_astro" id="card-studio_astro">
+            <div class="mc-top">
+              <span class="mc-title">🔭 Studio 4×-V AstroScan</span>
+              <span class="mc-badge idle" id="badge-studio">IDLE ONLY · Z-STEP</span>
+            </div>
+            <div class="mc-meta">~20–30s · Hybrid C3+A3 Champion + &lt;0.25s A2 Preview + Spectral &amp; Wisp σ-Map</div>
+            <div class="mc-opts" onclick="event.stopPropagation()">
+              <span class="mono" style="font-size:10px;color:var(--muted)">Z-Levels:</span>
+              <div class="seg" id="seg-levels">
+                <button class="btn sm active" data-levels="12" title="Snappy ~20s capture & WebGPU solve">12 (Fast)</button>
+                <button class="btn sm" data-levels="16" title="Maximum 4×-V fidelity">16 (Max)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mode-card" data-mode="calibrate_dark" id="card-calibrate">
+            <div class="mc-top">
+              <span class="mc-title">🛠 Calibration Wizard</span>
+              <span class="mc-badge cal" id="badge-cal">IDLE ONLY</span>
+            </div>
+            <div class="mc-meta">Ambient-immune Master Dark (IndexedDB persisted!) &amp; Focus Plane Z-sweep</div>
+            <div class="mc-opts" onclick="event.stopPropagation()">
+              <button class="btn sm warn" id="btn-run-cal-dark" title="Capture ambient-immune 100ms+400ms Master Dark & hot-pixel mask">🌑 Dark Cal (~6s)</button>
+              <button class="btn sm" id="btn-run-cal-focus" title="Coarse downward Z sweep to find sharpest focus plane">🎯 Focus Plane (~12s)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="run-row">
+          <button class="btn primary run-btn" id="btn-run-scan">▶ Run Studio 4×-V AstroScan (12L)</button>
+        </div>
+
+        <div class="qa-toggle">
+          <label title="Simulates an active print to test Z-move lockouts without printing">
+            <input type="checkbox" id="chk-sim-print" />
+            <span>Simulate Printing (Safety QA)</span>
+          </label>
+          <span class="mono" id="lbl-sim-print" style="color:var(--dim)">OFF</span>
+        </div>
+      </section>
+
+      <!-- Interactive Click-Drag ROI Selector -->
+      <section class="panel-sec">
+        <div class="sec-hdr">
+          <span>ROI Target Selector (1920×1080)</span>
+          <button class="btn sm" id="btn-refresh-live" title="Grab fresh stock U1 JPEG">↻ Live</button>
+        </div>
+
+        <div class="roi-box-wrap" id="roi-box-wrap" title="Click and drag to select inspection ROI on the live U1 camera">
+          <canvas id="roi-canvas"></canvas>
+          <div class="roi-overlay-tag" id="roi-tag">CENTER BED</div>
+        </div>
+
+        <div class="roi-presets">
+          <button class="btn sm" id="btn-roi-full">Full Frame</button>
+          <button class="btn sm active" id="btn-roi-center">Center Bed</button>
+          <button class="btn sm" id="btn-roi-custom">Custom Drag Box</button>
+        </div>
+
+        <div class="roi-stats">
+          <div class="roi-stat">
+            <span>Sensor ROI (Native)</span>
+            <span id="lbl-roi-native">960 × 600 px</span>
+          </div>
+          <div class="roi-stat">
+            <span>4×-V Output Est.</span>
+            <span id="lbl-roi-out">3840 × 2400 px</span>
+          </div>
+        </div>
+        <div class="mono" id="lbl-roi-coords" style="font-size:10px;color:var(--muted)">roi: [240, 840, 480, 1440]</div>
+      </section>
+
+      <!-- Live Progress Pipeline Bar -->
+      <section class="panel-sec">
+        <div class="sec-hdr">
+          <span>Live Pipeline Progress</span>
+          <span class="mono" id="lbl-elapsed" style="color:var(--muted)">0.0s</span>
+        </div>
+
+        <div class="pipe-steps" id="pipe-steps">
+          <div class="pipe-step" data-step="0"><span class="ps-dot"></span><span>Capture</span></div>
+          <div class="pipe-step" data-step="1"><span class="ps-dot"></span><span>Stream</span></div>
+          <div class="pipe-step" data-step="2"><span class="ps-dot"></span><span>A2 Prev</span></div>
+          <div class="pipe-step" data-step="3"><span class="ps-dot"></span><span>C3+A3</span></div>
+          <div class="pipe-step" data-step="4"><span class="ps-dot"></span><span>Spectral</span></div>
+        </div>
+
+        <div class="prog-track"><div class="prog-fill" id="prog-fill"></div></div>
+        <div class="prog-row">
+          <span id="lbl-prog-msg">Ready — select ROI and launch a scan.</span>
+          <span id="lbl-prog-pct">0%</span>
+        </div>
+        <div class="err-banner" id="err-banner"></div>
+      </section>
+    </aside>
+
+    <!-- Main Studio Column -->
+    <main class="studio-col">
+      <!-- Layer Tabs + Zoom + Actions -->
+      <div class="vp-toolbar">
+        <div class="layer-tabs" id="layer-tabs">
+          <button class="ltab active" data-layer="live_cam"><span class="ldot"></span>Live Cam (ROI)</button>
+          <button class="ltab" data-layer="champion_rgb" disabled><span class="ldot"></span>Champion 4×-V RGB</button>
+          <button class="ltab" data-layer="preview_a2" disabled><span class="ldot"></span>A2 Instant (&lt;1s)</button>
+          <button class="ltab" data-layer="spectral_blue_xray" disabled><span class="ldot"></span>Blue Subsurface X-Ray</button>
+          <button class="ltab" data-layer="spectral_red_skin" disabled><span class="ldot"></span>Red Outer Skin</button>
+          <button class="ltab" data-layer="spectral_log_br" disabled><span class="ldot"></span>log(B/R) Glare-Free</button>
+          <button class="ltab" data-layer="wisp_sigma_map" disabled><span class="ldot"></span>Wisp σ-Map</button>
+        </div>
+
+        <div class="spacer"></div>
+
+        <button class="btn sm active" id="btn-wipe-toggle" title="Toggle Before (Stock U1 JPEG) vs After (AstroScan) wipe slider" disabled>◫ Wipe: ON</button>
+        <div class="seg" id="zoom-seg">
+          <button class="btn sm active" data-zoom="fit">Fit</button>
+          <button class="btn sm" data-zoom="1">1×</button>
+          <button class="btn sm" data-zoom="2">2×</button>
+          <button class="btn sm" data-zoom="4">4×</button>
+        </div>
+        <button class="btn sm ok" id="btn-dl-16bit" disabled title="Download lossless 16-bit PNG (client-side WebGPU/WASM or server)">⬇ 16-bit PNG</button>
+      </div>
+
+      <!-- Interactive Studio Viewport -->
+      <div class="viewport-wrap" id="viewport-wrap">
+        <canvas id="studio-canvas"></canvas>
+
+        <div class="vp-badge left" id="badge-before" style="display:none">BEFORE · Stock U1 JPEG</div>
+        <div class="vp-badge right" id="badge-after">LIVE CAMERA · Drag to set ROI</div>
+        <div class="vp-badge center" id="badge-progressive">⚡ A2 Instant Preview Live — Refining Hybrid C3+A3 Champion…</div>
+        <div class="vp-warn-float" id="vp-uncal-warn">
+          <span>⚠ Uncalibrated Scan (Factory BLC 64.25 fallback) — Run Dark Calibration for optimal shadows</span>
+        </div>
+        <div class="vp-hint" id="vp-hint">Drag to select ROI · Scroll to zoom · Drag handle to wipe</div>
+      </div>
+
+      <!-- Quality Metrics Readout -->
+      <div class="metrics-bar">
+        <div class="m-chip"><span class="m-lbl">Sharpness FWHM</span><span class="m-val cyan" id="m-fwhm">--</span></div>
+        <div class="m-chip"><span class="m-lbl">Shadow Noise σ</span><span class="m-val ok" id="m-shadow">--</span></div>
+        <div class="m-chip"><span class="m-lbl">Wisp Peak σ</span><span class="m-val warn" id="m-wisp">--</span></div>
+        <div class="m-chip"><span class="m-lbl">De-Ghosting %</span><span class="m-val cyan" id="m-deghost">--</span></div>
+        <div class="m-chip"><span class="m-lbl">Dynamic Range</span><span class="m-val" id="m-dr">--</span></div>
+        <div class="m-chip"><span class="m-lbl">Output Res</span><span class="m-val" id="m-res">--</span></div>
+        <div class="m-chip"><span class="m-lbl">Solve Time</span><span class="m-val" id="m-time">--</span></div>
+        <div class="spacer"></div>
+        <span class="mono" id="m-scan-id" style="font-size:10.5px;color:var(--muted)">No scan loaded</span>
+      </div>
+
+      <!-- Bottom Scan History Filmstrip -->
+      <section class="history-strip">
+        <div class="hist-hdr">
+          <span>Scan History Filmstrip (<span id="hist-count">0</span>)</span>
+          <button class="btn sm" id="btn-refresh-history">↻ Refresh</button>
+        </div>
+        <div class="hist-scroll" id="hist-scroll">
+          <div class="hist-empty">No saved AstroScans yet — run Live Quick, Live HDR, or Studio 4×-V AstroScan to populate history.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script type="module">
+import {
+  RAW_W,
+  RAW_H,
+  parseAstroScanStream,
+  BrowserCalStore,
+  encodePng16,
+  imageDataToBlobUrl,
+} from './astroscan_stream.mjs';
+import {
+  isWebGPUAvailable,
+  runLiveQuickWebGPU,
+  runLiveHdrWebGPU,
+  runStudioAstroWebGPU,
+  calibrateDarkWebGPU,
+} from './astroscan_webgpu.mjs';
+import {
+  isWasmAvailable,
+  runLiveQuickWasm,
+  runLiveHdrWasm,
+  runStudioAstroWasm,
+  calibrateDarkWasm,
+} from './astroscan_wasm.mjs';
+
+const SENSOR_W = RAW_W;
+const SENSOR_H = RAW_H;
+
+const LAYER_LABELS = {
+  live_cam: 'Live Camera (ROI)',
+  champion_rgb: 'Champion 4×-V RGB',
+  preview_a2: 'A2 Instant (<1s)',
+  spectral_blue_xray: 'Blue Subsurface X-Ray',
+  spectral_red_skin: 'Red Outer Skin',
+  spectral_log_br: 'log(B/R) Glare-Free',
+  wisp_sigma_map: 'Wisp σ-Map',
+};
+
+const state = {
+  // Transport: 'direct' (browser talks directly to U1 :8290 or /astroscan/) | 'companion' (optional Python server)
+  transportMode: 'direct',
+  u1BaseUrl: '',
+  u1Host: 'snapmaker-u1.local',
+  u1Port: 8290,
+
+  // Compute backend: 'auto' | 'webgpu' | 'wasm' | 'printer'
+  backendPref: 'auto',
+  webgpu: { available: false, adapterInfo: null },
+  wasm: { available: true, wasmLoaded: false },
+  lastSolveMs: null,
+
+  calStore: new BrowserCalStore('default'),
+  status: null,
+  selectedMode: 'studio_astro',
+  nLevels: 12,
+  simulatePrinting: false,
+  roiPreset: 'center',
+  roi: [240, 840, 480, 1440],
+  liveImg: null,
+  liveImgLoaded: false,
+  activeJobId: null,
+  activeJob: null,
+  runningDirect: false,
+  jobStartMs: 0,
+  currentScan: null,
+  activeLayer: 'live_cam',
+  wipeEnabled: true,
+  wipePos: 0.5,
+  zoomMode: 'fit',
+  zoomScale: 1.0,
+  panX: 0,
+  panY: 0,
+  imgCache: new Map(),
+  scans: [],
+
+  // pointer interaction
+  draggingWipe: false,
+  panning: false,
+  drawingMainRoi: false,
+  dragStart: null,
+  panStart: null,
+  roiDragStart: null,
+  lastDrawRect: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function fmtAge(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return 'unknown';
+  const s = Math.max(0, Math.round(Number(sec)));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${(s / 3600).toFixed(1)}h ago`;
+  return `${(s / 86400).toFixed(1)}d ago`;
+}
+
+function clampRoi(r) {
+  if (!r || r.length !== 4) return null;
+  let [y0, y1, x0, x1] = r.map((v) => Math.round(Number(v)));
+  if (y0 > y1) [y0, y1] = [y1, y0];
+  if (x0 > x1) [x0, x1] = [x1, x0];
+  y0 = Math.max(0, Math.min(SENSOR_H - 64, (y0 >> 1) << 1));
+  x0 = Math.max(0, Math.min(SENSOR_W - 64, (x0 >> 1) << 1));
+  y1 = Math.max(y0 + 64, Math.min(SENSOR_H, ((y1 + 1) >> 1) << 1));
+  x1 = Math.max(x0 + 64, Math.min(SENSOR_W, ((x1 + 1) >> 1) << 1));
+  return [y0, y1, x0, x1];
+}
+
+function effectiveRoi() {
+  return state.roi ? clampRoi(state.roi) : [0, SENSOR_H, 0, SENSOR_W];
+}
+
+function isBusy() {
+  return Boolean(state.activeJobId || state.runningDirect);
+}
+
+function isPrintingLocked() {
+  if (state.simulatePrinting) return true;
+  if (state.status?.daemon?.printing_locked) return true;
+  const ps = String(state.status?.daemon?.print_state || '').toLowerCase();
+  return ps === 'printing' || ps === 'paused';
+}
+
+function resolvedBrowserBackend() {
+  if (state.backendPref === 'printer') return 'printer';
+  if (state.backendPref === 'wasm') return 'wasm';
+  if (state.backendPref === 'webgpu') return state.webgpu.available ? 'webgpu' : 'wasm';
+  return state.webgpu.available ? 'webgpu' : 'wasm';
+}
+
+function updateBackendUI() {
+  const resolved = resolvedBrowserBackend();
+  document.querySelectorAll('#backend-grid .backend-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.backend === state.backendPref);
+  });
+  $('btn-be-webgpu').disabled = !state.webgpu.available;
+  $('tag-webgpu').textContent = state.webgpu.available ? 'READY' : 'N/A';
+  $('tag-webgpu').style.color = state.webgpu.available ? 'var(--ok)' : 'var(--bad)';
+  $('tag-auto').textContent = state.webgpu.available ? 'GPU' : 'WASM';
+  $('tag-wasm').textContent = state.wasm.wasmLoaded ? 'WASM' : 'JS';
+
+  const adapterName = state.webgpu.available
+    ? (state.webgpu.adapterInfo?.description || 'WebGPU GPU')
+    : 'WebGPU unavailable -> FTLC-WASM CPU';
+
+  const pill = $('pill-backend');
+  if (resolved === 'webgpu') {
+    pill.className = 'pill cyan clickable';
+    pill.textContent = `🚀 WebGPU${state.lastSolveMs != null ? ` · ${Math.round(state.lastSolveMs)}ms` : ''}`;
+    $('lbl-gpu-adapter').textContent = `GPU: ${adapterName}`;
+  } else if (resolved === 'wasm') {
+    pill.className = 'pill purple clickable';
+    const lbl = state.wasm.wasmLoaded ? 'FTLC-WASM' : 'WASM-JS';
+    pill.textContent = `🧩 ${lbl}${state.lastSolveMs != null ? ` · ${Math.round(state.lastSolveMs)}ms` : ''}`;
+    const gpuHint = !window.isSecureContext ? ' · HTTPS/localhost for WebGPU' : '';
+    $('lbl-gpu-adapter').textContent = state.wasm.wasmLoaded
+      ? `FTLC astroscan_core.wasm (CPU)${gpuHint}`
+      : 'Browser CPU Fallback (awaiting .wasm)';
+  } else {
+    pill.className = 'pill ok clickable';
+    pill.textContent = `🖨 On-Printer C (U1)${state.lastSolveMs != null ? ` · ${Math.round(state.lastSolveMs)}ms` : ''}`;
+    $('lbl-gpu-adapter').textContent = 'RK3562 Standalone C (/render/standalone)';
+  }
+
+  $('lbl-last-ms').textContent = state.lastSolveMs != null ? `${Math.round(state.lastSolveMs)} ms` : '-- ms';
+  $('lbl-transport').textContent = state.transportMode === 'direct' ? 'DIRECT U1' : 'COMPANION';
+  $('lbl-transport').style.color = state.transportMode === 'direct' ? 'var(--ok)' : 'var(--accent)';
+}
+
+function loadImageCached(url) {
+  if (!url) return Promise.resolve(null);
+  const cached = state.imgCache.get(url);
+  if (cached && cached.complete && cached.naturalWidth > 0) return Promise.resolve(cached);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      state.imgCache.set(url, img);
+      resolve(img);
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+function getDirectPrefix() {
+  if (state.u1BaseUrl) return state.u1BaseUrl.replace(/\/+$/, '');
+  const p = window.location.pathname;
+  if (p.startsWith('/astroscan')) return `${window.location.origin}/astroscan`;
+  return window.location.origin;
+}
+
+// ── Auto-Detect Direct-to-U1 vs Python Companion Server ───────────────────
+async function detectTransportAndBoot() {
+  // 1. Detect WebGPU + FTLC-WASM in parallel
+  const [gpuRes, wasmRes] = await Promise.all([
+    isWebGPUAvailable().catch(() => ({ available: false, adapterInfo: null })),
+    isWasmAvailable().catch(() => ({ available: true, wasmLoaded: false })),
+  ]);
+  state.webgpu = gpuRes;
+  state.wasm = wasmRes;
+  updateBackendUI();
+
+  // 2. Check query/localStorage override first
+  const qs = new URLSearchParams(window.location.search);
+  const savedHost = qs.get('u1') || localStorage.getItem('astroscan_u1_host') || '';
+
+  // 3. Probe same-origin Direct-to-U1 `/health` (or `/astroscan/health`)
+  const sameOriginPrefix = window.location.pathname.startsWith('/astroscan')
+    ? `${window.location.origin}/astroscan`
+    : window.location.origin;
+
+  let detected = false;
+  if (window.location.protocol.startsWith('http')) {
+    try {
+      const r = await fetch(`${sameOriginPrefix}/health`, { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && typeof d === 'object' && ('rss_mb' in d || 'print_state' in d || d.ok === true)) {
+          state.transportMode = 'direct';
+          state.u1BaseUrl = sameOriginPrefix;
+          state.u1Host = window.location.hostname || 'snapmaker-u1.local';
+          state.u1Port = Number(window.location.port) || 8290;
+          state.calStore = new BrowserCalStore(`${state.u1Host}_${state.u1Port}`);
+          detected = true;
+        }
+      }
+    } catch (_) {}
+
+    // 4. Probe Python Companion `/api/astroscan/status`
+    if (!detected) {
+      try {
+        const r = await fetch('/api/astroscan/status', { cache: 'no-store' });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.ok) {
+            state.transportMode = 'companion';
+            state.u1Host = d.u1_ip || 'snapmaker-u1.local';
+            state.u1Port = Number(d.u1_port || 8290);
+            state.u1BaseUrl = `http://${state.u1Host}:${state.u1Port}`;
+            state.calStore = new BrowserCalStore(`${state.u1Host}_${state.u1Port}`);
+            detected = true;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 5. Fallback to Direct-to-U1 using saved/default host
+  if (!detected) {
+    const host = savedHost || 'snapmaker-u1.local';
+    applyDirectHost(host);
+  }
+
+  updateBackendUI();
+  await pollStatus();
+  await ensureFactoryIQInBrowser();
+  refreshLivePreview();
+  loadScanHistory();
+  setInterval(pollStatus, 3000);
+}
+
+function applyDirectHost(rawHost) {
+  let host = String(rawHost || '').trim() || 'snapmaker-u1.local';
+  let port = 8290;
+  if (host.startsWith('http://') || host.startsWith('https://')) {
+    try {
+      const u = new URL(host);
+      host = u.hostname;
+      port = Number(u.port || (u.protocol === 'https:' ? 443 : 8290));
+      state.u1BaseUrl = u.origin;
+    } catch (_) {
+      state.u1BaseUrl = `http://${host}:8290`;
+    }
+  } else {
+    if (host.includes(':') && !host.startsWith('[')) {
+      const parts = host.split(':');
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+        host = parts[0];
+        port = Number(parts[1]);
+      }
+    }
+    state.u1BaseUrl = `http://${host}:${port}`;
+  }
+  state.transportMode = 'direct';
+  state.u1Host = host;
+  state.u1Port = port;
+  state.calStore = new BrowserCalStore(`${host}_${port}`);
+  try { localStorage.setItem('astroscan_u1_host', port === 8290 ? host : `${host}:${port}`); } catch (_) {}
+}
+
+async function ensureFactoryIQInBrowser() {
+  if (state.transportMode !== 'direct') return;
+  try {
+    const cal = await state.calStore.loadCalibration(false);
+    if (cal.hasIqJson) return;
+    const res = await fetch(`${getDirectPrefix()}/iq_json`, { cache: 'default' });
+    if (res.ok) {
+      const iqJson = await res.json();
+      await state.calStore.saveFactoryIQ(iqJson);
+      await pollStatus();
+    }
+  } catch (_) {}
+}
+
+// ── Status Polling & Telemetry Strip ──────────────────────────────────────
+async function pollStatus() {
+  try {
+    if (state.transportMode === 'companion') {
+      const q = state.simulatePrinting ? '?simulate_printing=1' : '';
+      const res = await fetch(`/api/astroscan/status${q}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.status = data;
+      if (data.u1_ip) {
+        state.u1Host = data.u1_ip;
+        state.u1Port = Number(data.u1_port || 8290);
+        state.u1BaseUrl = `http://${state.u1Host}:${state.u1Port}`;
+      }
+      renderStatus(data);
+      if (data.active_job && data.active_job.running && !state.activeJobId) {
+        state.activeJobId = data.active_job.id;
+        state.jobStartMs = Date.now() - (data.active_job.elapsed_s || 0) * 1000;
+        pollActiveJob();
+      }
+      return;
+    }
+
+    // Direct-to-U1 mode (`GET /health` + IndexedDB BrowserCalStore)
+    const res = await fetch(`${getDirectPrefix()}/health`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const daemon = await res.json();
+    const calStatus = await state.calStore.getStatus();
+    const data = {
+      ok: true,
+      u1_ip: state.u1Host,
+      u1_port: state.u1Port,
+      daemon,
+      calibration: calStatus,
+      active_job: state.runningDirect ? { running: true } : null,
+      simulate_printing: state.simulatePrinting,
+    };
+    state.status = data;
+    renderStatus(data);
+  } catch (_) {
+    $('conn-dot').className = 'dot-live bad';
+    $('pill-conn').className = 'pill bad';
+    $('pill-conn').textContent = `U1 ${state.u1Host}:${state.u1Port} · OFFLINE`;
+  }
+}
+
+function renderStatus(data) {
+  const d = data.daemon || {};
+  const cal = data.calibration || {};
+  const online = Boolean(d.ok);
+  const busy = Boolean(d.busy || data.active_job?.running || state.runningDirect);
+  const realState = String(d.print_state || 'unknown').toUpperCase();
+  const locked = isPrintingLocked();
+
+  $('conn-dot').className = `dot-live ${!online ? 'bad' : busy ? 'busy' : locked ? 'warn' : 'ok'}`;
+  $('pill-conn').className = `pill ${online ? 'ok' : 'bad'}`;
+  const hostLabel = `${data.u1_ip || state.u1Host}:${data.u1_port || state.u1Port}`;
+  $('pill-conn').textContent = online ? `U1 ${hostLabel} · ONLINE` : `U1 ${hostLabel} · OFFLINE`;
+  const ipIn = $('input-u1-ip');
+  if (ipIn && document.activeElement !== ipIn && (data.u1_ip || state.u1Host)) {
+    ipIn.value = data.u1_ip || state.u1Host;
+  }
+
+  const psEl = $('pill-printer-state');
+  if (state.simulatePrinting) {
+    psEl.className = 'pill bad';
+    psEl.textContent = 'PRINTING (QA SIM) — Z-MOVES LOCKED';
+  } else if (realState === 'PRINTING' || realState === 'PAUSED') {
+    psEl.className = 'pill bad';
+    psEl.textContent = `${realState} — Z-MOVES LOCKED`;
+  } else if (online) {
+    psEl.className = 'pill ok';
+    psEl.textContent = `${realState === 'STANDBY' || realState === 'COMPLETE' || realState === 'CANCELLED' ? 'IDLE' : realState} (${realState})`;
+  } else {
+    psEl.className = 'pill';
+    psEl.textContent = 'STATE: UNKNOWN';
+  }
+
+  const zVal = d.z_mm;
+  $('pill-z').textContent = zVal !== null && zVal !== undefined ? `Z: ${Number(zVal).toFixed(2)} mm` : 'Z: --.-- mm';
+
+  const rss = d.rss_mb;
+  const cap = d.cgroup_limit_mb || 24;
+  const nice = d.nice !== undefined && d.nice !== null ? d.nice : '--';
+  const ioRaw = String(d.ionice || 'idle');
+  const ioTxt = ioRaw.toLowerCase().includes('idle') || ioRaw === '3' || d.ionice_class === 3 ? 'idle I/O' : ioRaw;
+  const dPill = $('pill-daemon');
+  if (online && rss !== undefined && rss !== null) {
+    const rNum = Number(rss);
+    dPill.textContent = `RSS: ${rNum.toFixed(1)} / ${Math.round(Number(cap))} MB | nice ${nice} | ${ioTxt}`;
+    dPill.className = `pill ${rNum > 20 ? 'bad' : rNum > 15 ? 'warn' : 'ok'}`;
+  } else {
+    dPill.textContent = 'RSS: -- / 24 MB | nice 19 | idle I/O';
+    dPill.className = 'pill';
+  }
+
+  $('lbl-cam-owner').textContent = `CAM: ${d.camera_owner || (online ? 'live' : 'offline')}`;
+
+  const calBtn = $('btn-cal-badge');
+  if (cal.has_master_dark) {
+    const hp = cal.hot_pixel_count != null ? `${Number(cal.hot_pixel_count).toLocaleString()} HP` : '';
+    const fz = cal.optimal_focus_z_mm != null ? ` · Focus Z ${Number(cal.optimal_focus_z_mm).toFixed(1)}mm` : '';
+    calBtn.className = 'pill ok clickable';
+    calBtn.textContent = `✓ Calibrated · Dark ${fmtAge(cal.master_dark_age_s)}${hp ? ' · ' + hp : ''}${fz}`;
+    calBtn.title = 'Master Dark & factory IQ active — click to re-run Dark Calibration';
+  } else {
+    calBtn.className = 'pill warn clickable';
+    calBtn.textContent = '⚠ Uncalibrated — Run Master Dark';
+    calBtn.title = 'No Master Dark found (using factory BLC 64.25 fallback). Click to run Dark Calibration!';
+  }
+
+  updateModeLockUI();
+  updateBackendUI();
+}
+
+function updateModeLockUI() {
+  const locked = isPrintingLocked();
+  const busy = isBusy();
+
+  const studioCard = $('card-studio_astro');
+  const calCard = $('card-calibrate');
+  const studioBadge = $('badge-studio');
+  const calBadge = $('badge-cal');
+
+  studioCard.classList.toggle('locked', locked);
+  calCard.classList.toggle('locked', locked);
+
+  if (locked) {
+    studioCard.title = 'Locked while printing: Studio 4×-V AstroScan requires downward Z-steps. Use Live Quick RAW or Live 15-Stop HDR mid-print!';
+    calCard.title = 'Locked while printing: Calibration turns off chamber LED or steps Z.';
+    studioBadge.className = 'mc-badge locked';
+    studioBadge.textContent = 'LOCKED · PRINTING';
+    calBadge.className = 'mc-badge locked';
+    calBadge.textContent = 'LOCKED · PRINTING';
+    if (state.selectedMode === 'studio_astro' || state.selectedMode === 'calibrate_dark' || state.selectedMode === 'calibrate_focus') {
+      selectMode('live_quick');
+    }
+  } else {
+    studioCard.title = 'Monotonic downward Z-stepped multi-shot 10-bit RAW super-resolution (Hybrid C3+A3)';
+    calCard.title = 'Run Master Dark or Focus Plane calibration while printer is idle';
+    studioBadge.className = 'mc-badge idle';
+    studioBadge.textContent = 'IDLE ONLY · Z-STEP';
+    calBadge.className = 'mc-badge cal';
+    calBadge.textContent = 'IDLE ONLY';
+  }
+
+  $('btn-run-cal-dark').disabled = locked || busy;
+  $('btn-run-cal-focus').disabled = locked || busy;
+  $('btn-run-scan').disabled = busy || (locked && (state.selectedMode === 'studio_astro' || state.selectedMode.startsWith('calibrate')));
+
+  const modeLabels = {
+    live_quick: '▶ Capture Live Quick RAW (~2s)',
+    live_hdr: '▶ Capture Live 15-Stop HDR (~6s)',
+    studio_astro: `▶ Run Studio 4×-V AstroScan (${state.nLevels}L)`,
+    calibrate_dark: '▶ Run Dark Calibration (~6s)',
+    calibrate_focus: '▶ Run Focus Plane Calibration (~12s)',
+  };
+  $('btn-run-scan').textContent = busy ? '⏳ Scan Running…' : (modeLabels[state.selectedMode] || '▶ Run Scan');
+}
+
+function selectMode(mode) {
+  state.selectedMode = mode;
+  document.querySelectorAll('.mode-card').forEach((el) => {
+    const m = el.dataset.mode;
+    const isMatch = m === mode || (m === 'calibrate_dark' && mode === 'calibrate_focus');
+    el.classList.toggle('selected', isMatch);
+  });
+  updateModeLockUI();
+}
+
+// ── ROI Controls & Mini Preview Canvas ────────────────────────────────────
+function updateRoiReadout() {
+  const [y0, y1, x0, x1] = effectiveRoi();
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const isFull = state.roi === null;
+
+  $('btn-roi-full').classList.toggle('active', state.roiPreset === 'full');
+  $('btn-roi-center').classList.toggle('active', state.roiPreset === 'center');
+  $('btn-roi-custom').classList.toggle('active', state.roiPreset === 'custom');
+
+  $('roi-tag').textContent = isFull ? 'FULL FRAME' : (state.roiPreset === 'center' ? 'CENTER BED' : 'CUSTOM ROI');
+  $('lbl-roi-native').textContent = `${w} × ${h} px`;
+  $('lbl-roi-out').textContent = `${w * 4} × ${h * 4} px`;
+  $('lbl-roi-coords').textContent = isFull
+    ? 'roi: null (full 1920×1080)'
+    : `roi: [${y0}, ${y1}, ${x0}, ${x1}]`;
+
+  drawRoiMiniCanvas();
+  if (state.activeLayer === 'live_cam') drawStudioCanvas();
+}
+
+async function refreshLivePreview() {
+  const url = state.transportMode === 'companion'
+    ? `/api/astroscan/live_preview.jpg?t=${Date.now()}`
+    : `${getDirectPrefix()}/stock_jpeg?allow_cached=1&t=${Date.now()}`;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    state.liveImg = img;
+    state.liveImgLoaded = true;
+    drawRoiMiniCanvas();
+    if (state.activeLayer === 'live_cam') drawStudioCanvas();
+  };
+  img.onerror = () => drawRoiMiniCanvas();
+  img.src = url;
+}
+
+function drawRoiMiniCanvas() {
+  const c = $('roi-canvas');
+  const wrap = $('roi-box-wrap');
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.max(10, Math.round(wrap.clientWidth * dpr));
+  const ch = Math.max(10, Math.round(wrap.clientHeight * dpr));
+  if (c.width !== cw || c.height !== ch) {
+    c.width = cw;
+    c.height = ch;
+  }
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.fillStyle = '#060a10';
+  ctx.fillRect(0, 0, cw, ch);
+
+  if (state.liveImg && state.liveImgLoaded) {
+    ctx.drawImage(state.liveImg, 0, 0, cw, ch);
+  } else {
+    ctx.strokeStyle = 'rgba(56,232,255,0.12)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      ctx.beginPath(); ctx.moveTo((cw * i) / 4, 0); ctx.lineTo((cw * i) / 4, ch); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, (ch * i) / 4); ctx.lineTo(cw, (ch * i) / 4); ctx.stroke();
+    }
+    ctx.fillStyle = '#5c7490';
+    ctx.font = `${Math.round(11 * dpr)}px ui-monospace,monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Live U1 Camera Preview', cw / 2, ch / 2);
+  }
+
+  const [y0, y1, x0, x1] = effectiveRoi();
+  const rx = (x0 / SENSOR_W) * cw;
+  const ry = (y0 / SENSOR_H) * ch;
+  const rw = ((x1 - x0) / SENSOR_W) * cw;
+  const rh = ((y1 - y0) / SENSOR_H) * ch;
+
+  if (state.roi !== null) {
+    ctx.fillStyle = 'rgba(4,8,14,0.55)';
+    ctx.fillRect(0, 0, cw, ry);
+    ctx.fillRect(0, ry + rh, cw, ch - (ry + rh));
+    ctx.fillRect(0, ry, rx, rh);
+    ctx.fillRect(rx + rw, ry, cw - (rx + rw), rh);
+  }
+
+  ctx.strokeStyle = '#38e8ff';
+  ctx.lineWidth = Math.max(1.5, 1.8 * dpr);
+  ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(2, rw - 1), Math.max(2, rh - 1));
+
+  const tick = 7 * dpr;
+  ctx.strokeStyle = '#4be88c';
+  ctx.lineWidth = 2.2 * dpr;
+  const corners = [
+    [rx, ry, 1, 1], [rx + rw, ry, -1, 1],
+    [rx, ry + rh, 1, -1], [rx + rw, ry + rh, -1, -1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + dy * tick);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx + dx * tick, cy);
+    ctx.stroke();
+  }
+}
+
+(() => {
+  const c = $('roi-canvas');
+  function ptToSensor(ev) {
+    const rect = c.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+    return [Math.round(nx * SENSOR_W), Math.round(ny * SENSOR_H)];
+  }
+  c.addEventListener('pointerdown', (ev) => {
+    c.setPointerCapture(ev.pointerId);
+    state.roiDragStart = ptToSensor(ev);
+  });
+  c.addEventListener('pointermove', (ev) => {
+    if (!state.roiDragStart) return;
+    const [x1, y1] = ptToSensor(ev);
+    const [x0, y0] = state.roiDragStart;
+    if (Math.abs(x1 - x0) > 16 && Math.abs(y1 - y0) > 16) {
+      state.roiPreset = 'custom';
+      state.roi = clampRoi([y0, y1, x0, x1]);
+      updateRoiReadout();
+    }
+  });
+  const endDrag = () => { state.roiDragStart = null; };
+  c.addEventListener('pointerup', endDrag);
+  c.addEventListener('pointercancel', endDrag);
+})();
+
+// ── Pipeline Progress & Error Helpers ─────────────────────────────────────
+function showError(msg) {
+  const el = $('err-banner');
+  if (!msg) {
+    el.textContent = '';
+    el.classList.remove('show');
+  } else {
+    el.textContent = msg;
+    el.classList.add('show');
+  }
+}
+
+function renderPipeline(stageIdx, pct, msg, isErr = false, allDone = false) {
+  document.querySelectorAll('#pipe-steps .pipe-step').forEach((el) => {
+    const i = Number(el.dataset.step);
+    el.classList.remove('active', 'done', 'err');
+    if (allDone) el.classList.add('done');
+    else if (isErr && i === stageIdx) el.classList.add('err');
+    else if (i < stageIdx) el.classList.add('done');
+    else if (i === stageIdx && isBusy()) el.classList.add('active');
+  });
+  $('prog-fill').style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+  $('lbl-prog-pct').textContent = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+  if (msg) $('lbl-prog-msg').textContent = msg;
+}
+
+function makeScanId(mode) {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${mode}_${ts}`;
+}
+
+function b64ToBlobUrl(b64, mime = 'image/jpeg') {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const blob = new Blob([u8], { type: mime });
+  return { blob, url: URL.createObjectURL(blob) };
+}
+
+async function postU1Stream(endpoint, payload, onRecord) {
+  const url = `${getDirectPrefix()}${endpoint}`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/x-astroscan-stream' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    let errText = `U1 HTTP ${resp.status}`;
+    try {
+      const j = await resp.json();
+      errText = j.message || j.error || errText;
+    } catch (_) {}
+    throw new Error(errText);
+  }
+  return parseAstroScanStream(resp, onRecord);
+}
+
+// ── Direct-to-U1 Browser WebGPU / FTLC-WASM / On-Printer C Scan Runner ────
+async function launchDirectScan(mode) {
+  const backend = resolvedBrowserBackend();
+  const roi = state.roi ? clampRoi(state.roi) : null;
+  const scanId = makeScanId(mode);
+  state.runningDirect = true;
+  state.jobStartMs = Date.now();
+  updateModeLockUI();
+
+  const timer = setInterval(() => {
+    $('lbl-elapsed').textContent = `${((Date.now() - state.jobStartMs) / 1000).toFixed(1)}s`;
+  }, 120);
+
+  try {
+    // ── Option D: Standalone On-Printer C (`POST /render/standalone`) ──
+    if (backend === 'printer' && !mode.startsWith('calibrate')) {
+      renderPipeline(0, 15, `On-Printer C: running ${mode} on U1 RK3562 (/render/standalone)...`);
+      const t0 = performance.now();
+      const resp = await fetch(`${getDirectPrefix()}/render/standalone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          roi,
+          n_levels: state.nLevels,
+          simulate_printing: state.simulatePrinting,
+        }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        throw new Error(`On-Printer C /render/standalone HTTP ${resp.status}: ${txt.slice(0, 180)}`);
+      }
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      const urls = {};
+      const availableLayers = [];
+      let metrics = { mode, backend: 'on_printer_c', device: 'Snapmaker U1 RK3562 (On-Printer C)' };
+
+      let effectiveRoi = roi;
+      if (ctype.includes('application/json')) {
+        const data = await resp.json();
+        if (Array.isArray(data.roi) && data.roi.length === 4) effectiveRoi = data.roi;
+        if (data.metrics) metrics = { ...metrics, ...data.metrics };
+        if (data.stock_jpeg_b64) urls.stock_before = b64ToBlobUrl(data.stock_jpeg_b64, 'image/jpeg').url;
+        if (data.image_b64 || data.champion_rgb_b64) {
+          urls.champion_rgb = b64ToBlobUrl(data.image_b64 || data.champion_rgb_b64, 'image/png').url;
+          availableLayers.push('champion_rgb');
+        }
+        if (data.layers && typeof data.layers === 'object') {
+          for (const [k, v] of Object.entries(data.layers)) {
+            if (!v) continue;
+            urls[k] = typeof v === 'string' && v.startsWith('http') ? v : b64ToBlobUrl(v, 'image/png').url;
+            if (!availableLayers.includes(k)) availableLayers.push(k);
+          }
+        }
+        if (data.urls && typeof data.urls === 'object') {
+          for (const [k, v] of Object.entries(data.urls)) {
+            urls[k] = v.startsWith('http') ? v : `${getDirectPrefix()}${v.startsWith('/') ? '' : '/'}${v}`;
+            if (k !== 'stock_before' && k !== 'champion_16bit' && !availableLayers.includes(k)) availableLayers.push(k);
+          }
+        }
+      } else {
+        const blob = await resp.blob();
+        urls.champion_rgb = URL.createObjectURL(blob);
+        availableLayers.push('champion_rgb');
+      }
+
+      const solveMs = performance.now() - t0;
+      state.lastSolveMs = solveMs;
+      if (metrics.solve_time_ms == null) metrics.solve_time_ms = Number(solveMs.toFixed(1));
+      if (!metrics.timing_s) metrics.timing_s = { total_s: Number((solveMs / 1000).toFixed(3)) };
+
+      const scanRec = {
+        scan_id: scanId,
+        mode,
+        timestamp: new Date().toLocaleString(),
+        roi: effectiveRoi,
+        urls,
+        available_layers: availableLayers,
+        stock_before_is_cropped: false,
+        metrics,
+        uncalibrated: Boolean(metrics.uncalibrated),
+      };
+      renderPipeline(4, 100, `On-Printer C ${mode} complete (${(solveMs / 1000).toFixed(2)}s)!`, false, true);
+      await applyScanRecord(scanRec, availableLayers[0] || 'champion_rgb');
+      await persistBrowserScan(scanRec, null);
+      return;
+    }
+
+    // ── Browser WebGPU or FTLC-WASM Direct-from-U1 Streaming ──
+    await ensureFactoryIQInBrowser();
+    const cal = await state.calStore.loadCalibration(false);
+    let stockBeforeUrl = null;
+    let stockBlob = null;
+
+    const extractStock = (hdr) => {
+      if (hdr?.stock_jpeg_b64 && !stockBeforeUrl) {
+        const { blob, url } = b64ToBlobUrl(hdr.stock_jpeg_b64, 'image/jpeg');
+        stockBlob = blob;
+        stockBeforeUrl = url;
+      }
+    };
+
+    if (mode === 'live_quick') {
+      renderPipeline(0, 12, 'Capturing 4× Base-ISO 10-bit RAW directly from U1 (0 Z-move)...');
+      const { records, frames } = await postU1Stream(
+        '/capture/live_quick',
+        { frames: 4, exp_rows: 3375, gain: 64, include_stock_jpeg: true, include_sat_map: false, simulate_printing: state.simulatePrinting },
+        (hdr) => {
+          extractStock(hdr);
+          if (hdr.type === 'frame') renderPipeline(1, 55, 'Streamed uint16 Bayer sum — solving in browser...');
+        }
+      );
+      const meta = records.find((r) => r.type === 'meta') || {};
+      const nF = Number(meta.n_frames || 4);
+      if (!frames.sum_raw) throw new Error('U1 stream missing sum_raw frame');
+
+      renderPipeline(2, 72, `Running ${backend === 'webgpu' ? 'WebGPU WGSL' : 'FTLC-WASM'} Malvar 5×5 + Filmic sRGB...`);
+      const res = backend === 'webgpu'
+        ? await runLiveQuickWebGPU(frames.sum_raw, nF, { calibration: cal, roi })
+        : await runLiveQuickWasm(frames.sum_raw, nF, { calibration: cal, roi });
+
+      await finalizeBrowserResult(scanId, mode, roi, res, stockBeforeUrl, stockBlob);
+    } else if (mode === 'live_hdr') {
+      renderPipeline(0, 10, 'Capturing 15-Stop HDR burst (8f@100ms + 4f@400ms, 0 Z-move)...');
+      const { records, frames } = await postU1Stream(
+        '/capture/live_hdr',
+        { frames_100: 8, frames_400: 4, include_stock_jpeg: true, include_sat_maps: false, simulate_printing: state.simulatePrinting },
+        (hdr) => {
+          extractStock(hdr);
+          if (hdr.type === 'frame') {
+            renderPipeline(1, hdr.name === 'sum_100ms' ? 40 : 65, `Streamed ${hdr.name} uint16 sum from U1...`);
+          }
+        }
+      );
+      const meta = records.find((r) => r.type === 'meta') || {};
+      const n100 = Number(meta.frames_100 || 8);
+      const n400 = Number(meta.frames_400 || 4);
+      if (!frames.sum_100ms || !frames.sum_400ms) throw new Error('U1 stream missing 100ms/400ms HDR frames');
+
+      renderPipeline(3, 78, `Fusing bloom-safe 15-Stop MVUE HDR + Spectral X-Ray (${backend.toUpperCase()})...`);
+      const res = backend === 'webgpu'
+        ? await runLiveHdrWebGPU(frames.sum_100ms, n100, frames.sum_400ms, n400, { calibration: cal, roi })
+        : await runLiveHdrWasm(frames.sum_100ms, n100, frames.sum_400ms, n400, { calibration: cal, roi });
+
+      await finalizeBrowserResult(scanId, mode, roi, res, stockBeforeUrl, stockBlob);
+    } else if (mode === 'studio_astro') {
+      renderPipeline(0, 5, `Capturing ${state.nLevels}-level Z-stepped Studio 4×-V AstroScan...`);
+      const zSeen = {};
+      const { records, frames } = await postU1Stream(
+        '/capture/studio_astro',
+        {
+          n_levels: state.nLevels,
+          step_mm: 0.04,
+          preload_mm: 0.8,
+          frames_100: 6,
+          frames_400: 3,
+          include_stock_jpeg: true,
+          include_level0_raw2: false,
+          include_sat_maps: false,
+          simulate_printing: state.simulatePrinting,
+        },
+        (hdr) => {
+          extractStock(hdr);
+          if (hdr.type === 'level_done') {
+            const k = Number(hdr.level || 0);
+            if (hdr.z_mm != null) zSeen[k] = Number(hdr.z_mm);
+            const pct = 8 + 38 * ((k + 1) / Math.max(1, state.nLevels));
+            renderPipeline(1, pct, `Streamed Z-level ${k + 1}/${state.nLevels}${hdr.z_mm != null ? ` (Z=${Number(hdr.z_mm).toFixed(2)}mm)` : ''}`);
+          } else if (hdr.type === 'progress' && hdr.level != null) {
+            const k = Number(hdr.level || 0);
+            const pct = 6 + 38 * ((k + 0.5) / Math.max(1, state.nLevels));
+            renderPipeline(0, pct, `Capturing Z-level ${k + 1}/${state.nLevels}...`);
+          }
+        }
+      );
+
+      const meta = records.find((r) => r.type === 'meta') || {};
+      const n100 = Number(meta.frames_100 || 6);
+      const n400 = Number(meta.frames_400 || 3);
+      const l100 = frames.level_100ms || {};
+      const l400 = frames.level_400ms || {};
+      const keys = Object.keys(l100).map(Number).filter((k) => k in l400).sort((a, b) => a - b);
+      if (keys.length < 2) throw new Error(`Insufficient Z-levels received (${keys.length})`);
+
+      const stack100 = keys.map((k) => l100[k]);
+      const stack400 = keys.map((k) => l400[k]);
+      const metaZs = meta.z_levels_mm || [];
+      const zLevelsMm = keys.map((k) => (k in zSeen ? zSeen[k] : (metaZs[k] != null ? Number(metaZs[k]) : k * 0.04)));
+
+      const onPreviewReady = async (previewImgData) => {
+        const { url: a2Url } = await imageDataToBlobUrl(previewImgData);
+        const partial = {
+          scan_id: scanId,
+          mode,
+          timestamp: new Date().toLocaleString(),
+          roi,
+          urls: { preview_a2: a2Url, ...(stockBeforeUrl ? { stock_before: stockBeforeUrl } : {}) },
+          available_layers: ['preview_a2'],
+          stock_before_is_cropped: false,
+          metrics: { mode, backend, output_size: [previewImgData.width, previewImgData.height] },
+          uncalibrated: Boolean(cal.uncalibrated),
+          progressive: true,
+        };
+        $('badge-progressive').classList.add('show');
+        await applyScanRecord(partial, 'preview_a2');
+      };
+
+      const onProgress = (stage, pctVal, message) => {
+        const mapped = 48 + 0.50 * Math.max(0, Math.min(100, Number(pctVal)));
+        const stIdx = mapped < 58 ? 2 : (mapped < 90 ? 3 : 4);
+        renderPipeline(stIdx, mapped, message || stage);
+      };
+
+      const res = backend === 'webgpu'
+        ? await runStudioAstroWebGPU(stack100, stack400, zLevelsMm, { calibration: cal, roi, n100, n400, onProgress, onPreviewReady })
+        : await runStudioAstroWasm(stack100, stack400, zLevelsMm, { calibration: cal, roi, n100, n400, onProgress, onPreviewReady });
+
+      $('badge-progressive').classList.remove('show');
+      await finalizeBrowserResult(scanId, mode, roi, res, stockBeforeUrl, stockBlob);
+    } else if (mode === 'calibrate_dark') {
+      renderPipeline(0, 15, 'LED OFF — capturing 12f@100ms + 8f@400ms Master Dark on U1...');
+      const { records, frames } = await postU1Stream(
+        '/capture/calibrate',
+        { kind: 'dark', dark_frames_100: 12, dark_frames_400: 8, simulate_printing: state.simulatePrinting },
+        (hdr) => {
+          if (hdr.type === 'frame') renderPipeline(1, String(hdr.name).includes('100ms') ? 48 : 74, `Streamed ${hdr.name}...`);
+        }
+      );
+      const meta = records.find((r) => r.type === 'meta') || {};
+      const n100 = Number(meta.dark_frames_100 || 12);
+      const n400 = Number(meta.dark_frames_400 || 8);
+      if (!frames.dark_sum_100ms || !frames.dark_sum_400ms) throw new Error('U1 stream missing dark frames');
+
+      renderPipeline(3, 85, 'Computing ambient-cancelled Master Dark & saving to IndexedDB...');
+      const t0 = performance.now();
+      const darkRes = backend === 'wasm'
+        ? await calibrateDarkWasm(frames.dark_sum_100ms, n100, frames.dark_sum_400ms, n400, state.calStore)
+        : await calibrateDarkWebGPU(frames.dark_sum_100ms, n100, frames.dark_sum_400ms, n400, state.calStore);
+      const solveMs = performance.now() - t0;
+      state.lastSolveMs = solveMs;
+
+      renderPipeline(4, 100, `Master Dark saved to browser! (${darkRes.meta.hot_pixel_count.toLocaleString()} hot pixels)`, false, true);
+      await pollStatus();
+    } else if (mode === 'calibrate_focus') {
+      renderPipeline(0, 12, 'Running 8-level downward Z focus sweep (5 mm steps)...');
+      let bestZ = null;
+      const focusFrames = {};
+      const zSeen = {};
+      const { records, frames } = await postU1Stream(
+        '/capture/calibrate',
+        { kind: 'focus', focus_levels: 8, focus_step_mm: 5.0, focus_frames_100: 2, focus_include_frames: true, simulate_printing: state.simulatePrinting },
+        (hdr) => {
+          if (hdr.type === 'focus_level') {
+            const k = Number(hdr.level || 0);
+            zSeen[k] = Number(hdr.z_mm || 0);
+            renderPipeline(1, 14 + 66 * ((k + 1) / 8), `Focus level ${k + 1}/8 (Z=${Number(hdr.z_mm).toFixed(1)}mm, Ten=${hdr.tenengrad_center})`);
+          }
+          if (hdr.type === 'done' && hdr.best_focus_z_mm != null) {
+            bestZ = Number(hdr.best_focus_z_mm);
+          }
+        }
+      );
+      const doneRec = records.find((r) => r.type === 'done') || {};
+      bestZ = bestZ ?? doneRec.best_focus_z_mm ?? zSeen[0] ?? 0;
+      await state.calStore.saveFocusCalibration({
+        optimal_z_mm: bestZ,
+        timestamp: new Date().toISOString(),
+        unix_ts: Date.now() / 1000,
+        levels: doneRec.focus_levels || [],
+      });
+
+      const bestLvl = doneRec.best_focus_level ?? 0;
+      const fMap = frames.focus_sum_100ms || focusFrames;
+      if (fMap[bestLvl]) {
+        const res = backend === 'webgpu'
+          ? await runLiveQuickWebGPU(fMap[bestLvl], 2, { calibration: cal, roi: null })
+          : await runLiveQuickWasm(fMap[bestLvl], 2, { calibration: cal, roi: null });
+        res.metrics.mode = 'calibrate_focus';
+        res.metrics.optimal_focus_z_mm = bestZ;
+        await finalizeBrowserResult(scanId, 'calibrate_focus', null, res, null, null);
+      } else {
+        renderPipeline(4, 100, `Focus Plane calibrated! Optimal Z = ${bestZ} mm`, false, true);
+      }
+      await pollStatus();
+    }
+  } catch (err) {
+    $('badge-progressive').classList.remove('show');
+    showError(`Scan failed: ${err.message}`);
+    renderPipeline(0, 0, err.message, true, false);
+  } finally {
+    clearInterval(timer);
+    state.runningDirect = false;
+    updateModeLockUI();
+    updateBackendUI();
+    pollStatus();
+    refreshLivePreview();
+    setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2200);
+  }
+}
+
+async function finalizeBrowserResult(scanId, mode, roi, res, stockBeforeUrl, stockBlob) {
+  const urls = {};
+  const blobs = {};
+  const availableLayers = [];
+  for (const [k, imgData] of Object.entries(res.layers || {})) {
+    if (!imgData) continue;
+    const { blob, url } = await imageDataToBlobUrl(imgData);
+    urls[k] = url;
+    blobs[k] = blob;
+    availableLayers.push(k);
+  }
+  if (stockBeforeUrl) {
+    urls.stock_before = stockBeforeUrl;
+    if (stockBlob) blobs.stock_before = stockBlob;
+  }
+
+  state.lastSolveMs = res.metrics?.solve_time_ms ?? null;
+  updateBackendUI();
+
+  const scanRec = {
+    scan_id: scanId,
+    mode,
+    timestamp: new Date().toLocaleString(),
+    roi: res.roi || roi,
+    urls,
+    available_layers: availableLayers,
+    stock_before_is_cropped: false,
+    metrics: res.metrics || {},
+    uncalibrated: Boolean(res.metrics?.uncalibrated),
+    rgb16: res.rgb16 || null,
+    rgb16Size: res.rgb16 ? [res.width, res.height] : null,
+  };
+
+  renderPipeline(4, 100, `${mode} complete (${res.metrics?.device || res.backend}, ${Math.round(state.lastSolveMs || 0)} ms)!`, false, true);
+  await applyScanRecord(scanRec, urls.champion_rgb ? 'champion_rgb' : availableLayers[0]);
+  await persistBrowserScan(scanRec, blobs);
+}
+
+async function persistBrowserScan(scanRec, blobs) {
+  try {
+    const idbRec = {
+      scan_id: scanRec.scan_id,
+      mode: scanRec.mode,
+      timestamp: scanRec.timestamp,
+      created_ms: Date.now(),
+      roi: scanRec.roi,
+      available_layers: scanRec.available_layers,
+      metrics: scanRec.metrics,
+      uncalibrated: scanRec.uncalibrated,
+      blobs: blobs || {},
+    };
+    await state.calStore.saveScan(idbRec);
+    await loadScanHistory();
+  } catch (_) {}
+}
+
+// ── Companion-Server Scan Runner (100% Backwards-Compatible!) ─────────────
+async function launchScan(modeOverride = null) {
+  const mode = modeOverride || state.selectedMode;
+  showError('');
+
+  // In Direct-to-U1 mode OR when user explicitly chose WebGPU / FTLC-WASM / On-Printer C -> run direct!
+  if (state.transportMode === 'direct' || state.backendPref !== 'auto') {
+    return launchDirectScan(mode);
+  }
+
+  // Companion server path
+  const payload = {
+    mode,
+    roi: state.roi ? clampRoi(state.roi) : null,
+    n_levels: state.nLevels,
+    simulate_printing: state.simulatePrinting,
+  };
+
+  try {
+    const res = await fetch('/api/astroscan/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg = data.error || `Request refused (HTTP ${res.status})`;
+      showError(`Blocked (${res.status}): ${errMsg}`);
+      renderPipeline(0, 0, errMsg, true, false);
+      return;
+    }
+    state.activeJobId = data.job_id;
+    state.jobStartMs = Date.now();
+    updateModeLockUI();
+    renderPipeline(0, 4, `Starting ${mode}…`, false, false);
+    pollActiveJob();
+  } catch (err) {
+    showError(`Network error: ${err.message}`);
+  }
+}
+
+let _jobPollTimer = null;
+async function pollActiveJob() {
+  if (!state.activeJobId) return;
+  clearTimeout(_jobPollTimer);
+  try {
+    const res = await fetch(`/api/astroscan/job/${encodeURIComponent(state.activeJobId)}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const job = await res.json();
+    state.activeJob = job;
+
+    const elapsed = job.elapsed_s != null ? job.elapsed_s : ((Date.now() - state.jobStartMs) / 1000);
+    $('lbl-elapsed').textContent = `${Number(elapsed).toFixed(1)}s`;
+
+    const stageIdx = Number(job.stage_idx ?? 0);
+    const pct = Number(job.pct ?? 0);
+    renderPipeline(stageIdx, pct, job.message || job.stage || 'Working…', Boolean(job.error), Boolean(job.done && !job.error));
+
+    if (job.preview_ready && !job.champion_ready && job.urls?.preview_a2) {
+      if (!state.currentScan || state.currentScan.scan_id !== job.scan_id || !state.currentScan.urls?.preview_a2) {
+        await applyScanRecord({
+          scan_id: job.scan_id,
+          mode: job.mode,
+          roi: job.roi,
+          urls: job.urls,
+          available_layers: job.available_layers || ['preview_a2'],
+          stock_before_is_cropped: Boolean(job.stock_before_is_cropped || String(job.urls?.stock_before || '').includes('stock_roi')),
+          metrics: job.metrics || {},
+          uncalibrated: Boolean(job.uncalibrated),
+          progressive: true,
+        }, 'preview_a2');
+      }
+      $('badge-progressive').classList.add('show');
+    }
+
+    if (job.done) {
+      state.activeJobId = null;
+      $('badge-progressive').classList.remove('show');
+      updateModeLockUI();
+      if (job.error) {
+        showError(`Scan failed: ${job.error}`);
+      } else {
+        showError('');
+        if (job.scan_id && job.urls && Object.keys(job.urls).length > 0) {
+          const prefLayer = job.urls.champion_rgb ? 'champion_rgb'
+            : (job.urls.preview_a2 ? 'preview_a2' : Object.keys(job.urls)[0]);
+          await applyScanRecord({
+            scan_id: job.scan_id,
+            mode: job.mode,
+            roi: job.roi,
+            urls: job.urls,
+            available_layers: job.available_layers || Object.keys(job.urls),
+            stock_before_is_cropped: Boolean(job.stock_before_is_cropped || String(job.urls?.stock_before || '').includes('stock_roi')),
+            metrics: job.metrics || {},
+            uncalibrated: Boolean(job.uncalibrated),
+            progressive: false,
+          }, prefLayer);
+        }
+        loadScanHistory();
+        pollStatus();
+        refreshLivePreview();
+        setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2200);
+      }
+      return;
+    }
+
+    _jobPollTimer = setTimeout(pollActiveJob, 450);
+  } catch (_) {
+    _jobPollTimer = setTimeout(pollActiveJob, 1000);
+  }
+}
+
+// ── Loading a Scan into Studio Viewport ───────────────────────────────────
+async function applyScanRecord(scan, preferredLayer = null) {
+  state.currentScan = scan;
+  const avail = new Set(scan.available_layers || Object.keys(scan.urls || {}));
+
+  const preload = [];
+  if (scan.urls?.stock_before) preload.push(loadImageCached(scan.urls.stock_before));
+  for (const k of avail) {
+    if (scan.urls?.[k]) preload.push(loadImageCached(scan.urls[k]));
+  }
+  await Promise.all(preload);
+
+  document.querySelectorAll('#layer-tabs .ltab').forEach((btn) => {
+    const layer = btn.dataset.layer;
+    btn.disabled = layer === 'live_cam' ? false : !scan.urls?.[layer];
+  });
+
+  const nextLayer = (preferredLayer && scan.urls?.[preferredLayer])
+    ? preferredLayer
+    : (scan.urls?.champion_rgb ? 'champion_rgb'
+      : (scan.urls?.preview_a2 ? 'preview_a2' : 'live_cam'));
+
+  const isCal = String(scan.mode || '').startsWith('calibrate');
+  state.wipeEnabled = !isCal && Boolean(scan.urls?.stock_before || state.liveImgLoaded);
+
+  setActiveLayer(nextLayer, true);
+  renderMetrics(scan);
+  updateDownloadButton(scan);
+  highlightHistoryCard(scan.scan_id);
+
+  $('vp-uncal-warn').classList.toggle('show', Boolean(scan.uncalibrated || scan.metrics?.uncalibrated));
+}
+
+function setActiveLayer(layer, resetView = false) {
+  state.activeLayer = layer;
+  document.querySelectorAll('#layer-tabs .ltab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.layer === layer);
+  });
+
+  const isLive = layer === 'live_cam';
+  const isCal = String(state.currentScan?.mode || '').startsWith('calibrate');
+  const hasBefore = !isLive && !isCal && Boolean(state.currentScan?.urls?.stock_before || state.liveImgLoaded);
+  $('btn-wipe-toggle').disabled = isLive || !hasBefore;
+  updateWipeToggleBtn();
+
+  if (resetView) setZoom('fit');
+  drawStudioCanvas();
+}
+
+function updateWipeToggleBtn() {
+  const btn = $('btn-wipe-toggle');
+  btn.classList.toggle('active', state.wipeEnabled && !btn.disabled);
+  btn.textContent = `◫ Wipe: ${state.wipeEnabled && !btn.disabled ? 'ON' : 'OFF'}`;
+}
+
+function updateDownloadButton(scan) {
+  const btn = $('btn-dl-16bit');
+  const hasClient16 = Boolean(scan?.rgb16 && scan?.rgb16Size);
+  const url = scan?.urls?.champion_16bit || scan?.urls?.champion_rgb || null;
+  btn.disabled = !hasClient16 && !url;
+  btn.dataset.url = url || '';
+  btn.dataset.filename = scan?.scan_id ? `${scan.scan_id}_16bit.png` : 'astroscan_16bit.png';
+}
+
+function renderMetrics(scan) {
+  const m = scan?.metrics || {};
+  const fwhm = m.sharpness_fwhm_px ?? m.fwhm_px ?? m.focus_lsf_fwhm_px;
+  const shadow = m.shadow_noise_sigma_dn ?? m.shadow_sigma_dn;
+  const wisp = m.wisp_peak_sigma;
+  const deghostPct = m.deghost_pct != null
+    ? Number(m.deghost_pct)
+    : (m.deghost_static_wall_frac != null ? Number(m.deghost_static_wall_frac) * 100.0 : null);
+  const dr = m.dynamic_range_stops;
+  const outW = Array.isArray(m.output_size) ? m.output_size[0] : m.out_width;
+  const outH = Array.isArray(m.output_size) ? m.output_size[1] : m.out_height;
+  const solveT = m.timing_s?.total_s ?? m.solve_time_s ?? m.elapsed_s;
+
+  $('m-fwhm').textContent = fwhm != null ? `${Number(fwhm).toFixed(2)} px` : '--';
+  $('m-shadow').textContent = shadow != null ? `${Number(shadow).toFixed(3)} DN` : '--';
+  $('m-wisp').textContent = wisp != null ? `${Number(wisp).toFixed(1)} σ` : '--';
+  $('m-deghost').textContent = deghostPct != null ? `${deghostPct.toFixed(1)}%` : '--';
+  $('m-dr').textContent = dr != null ? `${Number(dr).toFixed(1)} stops` : '--';
+  $('m-res').textContent = (outW && outH) ? `${outW} × ${outH}` : '--';
+  $('m-time').textContent = solveT != null ? `${Number(solveT).toFixed(2)} s` : '--';
+  const beTag = m.backend ? ` · ${m.backend}` : '';
+  $('m-scan-id').textContent = scan?.scan_id ? `${scan.scan_id} (${scan.mode || ''}${beTag})` : 'No scan loaded';
+}
+
+// ── Main Interactive Studio Canvas (Before/After Wipe + Zoom + Pan) ───────
+function setZoom(z) {
+  state.zoomMode = z;
+  if (z === 'fit') {
+    state.panX = 0;
+    state.panY = 0;
+  } else {
+    state.zoomScale = Number(z);
+  }
+  document.querySelectorAll('#zoom-seg .btn').forEach((b) => {
+    b.classList.toggle('active', String(b.dataset.zoom) === String(z));
+  });
+  drawStudioCanvas();
+}
+
+function getActiveAfterImage() {
+  if (state.activeLayer === 'live_cam') return state.liveImgLoaded ? state.liveImg : null;
+  const url = state.currentScan?.urls?.[state.activeLayer];
+  return url ? (state.imgCache.get(url) || null) : null;
+}
+
+function getActiveBeforeImage() {
+  if (state.activeLayer === 'live_cam') return null;
+  if (String(state.currentScan?.mode || '').startsWith('calibrate')) return null;
+  const url = state.currentScan?.urls?.stock_before;
+  if (url && state.imgCache.get(url)) {
+    const isCropped = Boolean(state.currentScan?.stock_before_is_cropped || String(url).includes('stock_roi'));
+    return { img: state.imgCache.get(url), isCropped };
+  }
+  if (state.liveImgLoaded && state.liveImg) return { img: state.liveImg, isCropped: false };
+  return null;
+}
+
+function drawStudioCanvas() {
+  const c = $('studio-canvas');
+  const wrap = $('viewport-wrap');
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.max(10, Math.round(wrap.clientWidth * dpr));
+  const ch = Math.max(10, Math.round(wrap.clientHeight * dpr));
+  if (c.width !== cw || c.height !== ch) {
+    c.width = cw;
+    c.height = ch;
+  }
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+
+  ctx.strokeStyle = 'rgba(30,46,68,0.22)';
+  ctx.lineWidth = 1;
+  const gStep = Math.round(48 * dpr);
+  for (let x = gStep; x < cw; x += gStep) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ch); ctx.stroke();
+  }
+  for (let y = gStep; y < ch; y += gStep) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke();
+  }
+
+  const afterImg = getActiveAfterImage();
+  if (!afterImg || !afterImg.naturalWidth) {
+    $('badge-before').style.display = 'none';
+    $('badge-after').textContent = state.activeLayer === 'live_cam'
+      ? 'LIVE CAMERA · Waiting for frame…'
+      : 'NO LAYER IMAGE';
+    ctx.fillStyle = '#6f89a6';
+    ctx.font = `600 ${Math.round(14 * dpr)}px -apple-system,sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Connecting to Snapmaker U1 Live Camera…', cw / 2, ch / 2);
+    state.lastDrawRect = null;
+    return;
+  }
+
+  const pad = 28 * dpr;
+  const scanRoiForAspect = state.activeLayer !== 'live_cam' ? state.currentScan?.roi : null;
+  let physW = afterImg.naturalWidth;
+  let physH = afterImg.naturalHeight;
+  if (scanRoiForAspect && scanRoiForAspect.length === 4) {
+    const rw = Math.max(1, scanRoiForAspect[3] - scanRoiForAspect[2]);
+    const rh = Math.max(1, scanRoiForAspect[1] - scanRoiForAspect[0]);
+    const targetAspect = rw / rh;
+    const imgAspect = physW / Math.max(1, physH);
+    if (Math.abs(imgAspect - targetAspect) / targetAspect > 0.05) {
+      // Preserve true physical aspect ratio for anisotropic 2xH x 4xV On-Printer C renders
+      physW = Math.round(physH * targetAspect);
+    }
+  }
+  const fitScale = Math.min((cw - pad * 2) / physW, (ch - pad * 2) / physH);
+  const scale = state.zoomMode === 'fit' ? fitScale : (fitScale * state.zoomScale);
+  const dw = physW * scale;
+  const dh = physH * scale;
+  const dx = (cw - dw) * 0.5 + state.panX * dpr;
+  const dy = (ch - dh) * 0.5 + state.panY * dpr;
+  state.lastDrawRect = { x: dx, y: dy, w: dw, h: dh, dpr };
+
+  ctx.save();
+  ctx.fillStyle = '#04070c';
+  ctx.fillRect(dx - 1, dy - 1, dw + 2, dh + 2);
+  ctx.imageSmoothingEnabled = scale < 2.2;
+  ctx.imageSmoothingQuality = 'high';
+
+  const beforeInfo = getActiveBeforeImage();
+  const showWipe = state.activeLayer !== 'live_cam' && state.wipeEnabled && beforeInfo && beforeInfo.img;
+
+  if (showWipe) {
+    const splitX = dx + dw * state.wipePos;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(dx, dy, Math.max(0, splitX - dx), dh);
+    ctx.clip();
+    const bImg = beforeInfo.img;
+    const scanRoi = state.currentScan?.roi;
+    if (!beforeInfo.isCropped && scanRoi && scanRoi.length === 4) {
+      const [ry0, ry1, rx0, rx1] = scanRoi;
+      const sx = (rx0 / SENSOR_W) * bImg.naturalWidth;
+      const sy = (ry0 / SENSOR_H) * bImg.naturalHeight;
+      const sw = ((rx1 - rx0) / SENSOR_W) * bImg.naturalWidth;
+      const sh = ((ry1 - ry0) / SENSOR_H) * bImg.naturalHeight;
+      ctx.drawImage(bImg, sx, sy, sw, sh, dx, dy, dw, dh);
+    } else {
+      ctx.drawImage(bImg, dx, dy, dw, dh);
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(splitX, dy, Math.max(0, dx + dw - splitX), dh);
+    ctx.clip();
+    ctx.drawImage(afterImg, dx, dy, dw, dh);
+    ctx.restore();
+
+    ctx.strokeStyle = '#38e8ff';
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(splitX, Math.max(0, dy));
+    ctx.lineTo(splitX, Math.min(ch, dy + dh));
+    ctx.stroke();
+
+    const hy = Math.max(dy + 26 * dpr, Math.min(dy + dh - 26 * dpr, ch * 0.5));
+    const hr = 16 * dpr;
+    ctx.fillStyle = 'rgba(10,18,30,0.92)';
+    ctx.strokeStyle = '#38e8ff';
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    ctx.arc(splitX, hy, hr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#38e8ff';
+    ctx.font = `700 ${Math.round(11 * dpr)}px ui-monospace,monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('◀▶', splitX, hy);
+
+    $('badge-before').style.display = 'block';
+    $('badge-after').textContent = `AFTER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
+    $('vp-hint').textContent = 'Drag cyan slider to wipe Before/After · Drag image to pan · Scroll to zoom · Double-click to Fit';
+  } else {
+    ctx.drawImage(afterImg, dx, dy, dw, dh);
+    $('badge-before').style.display = 'none';
+    $('badge-after').textContent = state.activeLayer === 'live_cam'
+      ? 'LIVE CAMERA · Click & drag to set ROI'
+      : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
+    $('vp-hint').textContent = state.activeLayer === 'live_cam'
+      ? 'Click & drag directly on live view to select ROI · Scroll to zoom'
+      : 'Drag to pan · Scroll to zoom · Double-click to Fit';
+  }
+
+  if (state.activeLayer === 'live_cam') {
+    const [y0, y1, x0, x1] = effectiveRoi();
+    const rx = dx + (x0 / SENSOR_W) * dw;
+    const ry = dy + (y0 / SENSOR_H) * dh;
+    const rw = ((x1 - x0) / SENSOR_W) * dw;
+    const rh = ((y1 - y0) / SENSOR_H) * dh;
+    if (state.roi !== null) {
+      ctx.fillStyle = 'rgba(4,8,14,0.45)';
+      ctx.fillRect(dx, dy, dw, ry - dy);
+      ctx.fillRect(dx, ry + rh, dw, dy + dh - (ry + rh));
+      ctx.fillRect(dx, ry, rx - dx, rh);
+      ctx.fillRect(rx + rw, ry, dx + dw - (rx + rw), rh);
+    }
+    ctx.strokeStyle = '#38e8ff';
+    ctx.lineWidth = 2.2 * dpr;
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.fillStyle = 'rgba(8,14,24,0.85)';
+    const lbl = `${x1 - x0}×${y1 - y0} px → 4×-V (${(x1 - x0) * 4}×${(y1 - y0) * 4})`;
+    ctx.font = `700 ${Math.round(11 * dpr)}px ui-monospace,monospace`;
+    const tw = ctx.measureText(lbl).width + 14 * dpr;
+    ctx.fillRect(rx, Math.max(dy, ry - 22 * dpr), tw, 19 * dpr);
+    ctx.fillStyle = '#38e8ff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, rx + 7 * dpr, Math.max(dy, ry - 22 * dpr) + 9.5 * dpr);
+  }
+
+  ctx.strokeStyle = 'rgba(43,66,99,0.85)';
+  ctx.lineWidth = 1.2 * dpr;
+  ctx.strokeRect(dx, dy, dw, dh);
+  ctx.restore();
+}
+
+(() => {
+  const c = $('studio-canvas');
+  function canvasPt(ev) {
+    const rect = c.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return [(ev.clientX - rect.left) * dpr, (ev.clientY - rect.top) * dpr];
+  }
+  function isNearWipe(px) {
+    if (state.activeLayer === 'live_cam' || !state.wipeEnabled || !state.lastDrawRect) return false;
+    const r = state.lastDrawRect;
+    const splitX = r.x + r.w * state.wipePos;
+    return Math.abs(px - splitX) <= 18 * r.dpr;
+  }
+  function ptToLiveSensor(px, py) {
+    const r = state.lastDrawRect;
+    if (!r) return null;
+    const nx = Math.max(0, Math.min(1, (px - r.x) / Math.max(1, r.w)));
+    const ny = Math.max(0, Math.min(1, (py - r.y) / Math.max(1, r.h)));
+    return [Math.round(nx * SENSOR_W), Math.round(ny * SENSOR_H)];
+  }
+
+  c.addEventListener('pointerdown', (ev) => {
+    const [px, py] = canvasPt(ev);
+    c.setPointerCapture(ev.pointerId);
+    if (state.activeLayer === 'live_cam' && ev.button === 0 && !ev.shiftKey) {
+      const sp = ptToLiveSensor(px, py);
+      if (sp) {
+        state.drawingMainRoi = true;
+        state.dragStart = sp;
+        c.className = 'drawing';
+        return;
+      }
+    }
+    if (isNearWipe(px)) {
+      state.draggingWipe = true;
+      c.className = 'wiping';
+    } else {
+      state.panning = true;
+      state.panStart = { x: ev.clientX, y: ev.clientY, ox: state.panX, oy: state.panY };
+      c.className = 'panning';
+    }
+  });
+
+  c.addEventListener('pointermove', (ev) => {
+    const [px, py] = canvasPt(ev);
+    if (state.drawingMainRoi && state.dragStart) {
+      const sp = ptToLiveSensor(px, py);
+      if (sp && Math.abs(sp[0] - state.dragStart[0]) > 20 && Math.abs(sp[1] - state.dragStart[1]) > 20) {
+        state.roiPreset = 'custom';
+        state.roi = clampRoi([state.dragStart[1], sp[1], state.dragStart[0], sp[0]]);
+        updateRoiReadout();
+      }
+      return;
+    }
+    if (state.draggingWipe && state.lastDrawRect) {
+      const r = state.lastDrawRect;
+      state.wipePos = Math.max(0.02, Math.min(0.98, (px - r.x) / Math.max(1, r.w)));
+      drawStudioCanvas();
+      return;
+    }
+    if (state.panning && state.panStart) {
+      state.panX = state.panStart.ox + (ev.clientX - state.panStart.x);
+      state.panY = state.panStart.oy + (ev.clientY - state.panStart.y);
+      drawStudioCanvas();
+      return;
+    }
+    if (state.activeLayer === 'live_cam') c.className = 'drawing';
+    else if (isNearWipe(px)) c.className = 'wiping';
+    else c.className = '';
+  });
+
+  const endPtr = () => {
+    state.draggingWipe = false;
+    state.panning = false;
+    state.drawingMainRoi = false;
+    state.dragStart = null;
+    c.className = state.activeLayer === 'live_cam' ? 'drawing' : '';
+  };
+  c.addEventListener('pointerup', endPtr);
+  c.addEventListener('pointercancel', endPtr);
+
+  c.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const cur = state.zoomMode === 'fit' ? 1.0 : state.zoomScale;
+    const factor = ev.deltaY < 0 ? 1.18 : (1 / 1.18);
+    const next = Math.max(0.5, Math.min(12.0, cur * factor));
+    state.zoomMode = next;
+    state.zoomScale = next;
+    document.querySelectorAll('#zoom-seg .btn').forEach((b) => b.classList.remove('active'));
+    drawStudioCanvas();
+  }, { passive: false });
+
+  c.addEventListener('dblclick', () => setZoom('fit'));
+})();
+
+// ── Scan History Filmstrip (IndexedDB + Companion Server) ─────────────────
+async function loadScanHistory() {
+  const merged = [];
+  const seen = new Set();
+
+  if (state.transportMode === 'companion') {
+    try {
+      const res = await fetch('/api/astroscan/scans', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        for (const s of (data.scans || [])) {
+          seen.add(s.scan_id);
+          merged.push(s);
+        }
+      }
+    } catch (_) {}
+  }
+
+  try {
+    const localScans = await state.calStore.listScans(20);
+    for (const s of localScans) {
+      if (seen.has(s.scan_id)) continue;
+      seen.add(s.scan_id);
+      const urls = {};
+      if (s.blobs && typeof s.blobs === 'object') {
+        for (const [k, blob] of Object.entries(s.blobs)) {
+          if (blob instanceof Blob) urls[k] = URL.createObjectURL(blob);
+        }
+      }
+      merged.push({
+        scan_id: s.scan_id,
+        mode: s.mode,
+        timestamp: s.timestamp,
+        roi: s.roi,
+        thumb_url: urls.champion_rgb || urls.preview_a2 || urls.stock_before || '',
+        urls,
+        available_layers: s.available_layers || Object.keys(urls).filter((k) => k !== 'stock_before'),
+        stock_before_is_cropped: false,
+        uncalibrated: Boolean(s.uncalibrated),
+        metrics: s.metrics || {},
+      });
+    }
+  } catch (_) {}
+
+  state.scans = merged;
+  renderHistory();
+}
+
+function highlightHistoryCard(scanId) {
+  document.querySelectorAll('#hist-scroll .hist-card').forEach((el) => {
+    el.classList.toggle('active', el.dataset.scanId === scanId);
+  });
+}
+
+function renderHistory() {
+  const sc = $('hist-scroll');
+  $('hist-count').textContent = String(state.scans.length);
+  if (!state.scans.length) {
+    sc.innerHTML = '<div class="hist-empty">No saved AstroScans yet — run Live Quick, Live HDR, or Studio 4×-V AstroScan to populate history.</div>';
+    return;
+  }
+  sc.innerHTML = '';
+  for (const item of state.scans) {
+    const card = document.createElement('div');
+    card.className = 'hist-card' + (state.currentScan?.scan_id === item.scan_id ? ' active' : '');
+    card.dataset.scanId = item.scan_id;
+
+    const thumb = document.createElement('img');
+    thumb.className = 'hist-thumb';
+    thumb.src = item.thumb_url || item.urls?.champion_rgb || item.urls?.preview_a2 || '';
+    thumb.alt = item.scan_id;
+
+    const info = document.createElement('div');
+    info.className = 'hist-info';
+    const m = item.metrics || {};
+    const fwhmVal = m.sharpness_fwhm_px ?? m.fwhm_px ?? m.focus_lsf_fwhm_px;
+    const fwhmStr = fwhmVal != null ? `FWHM ${Number(fwhmVal).toFixed(2)}px` : '';
+    const wispStr = m.wisp_peak_sigma != null ? `Wisp ${Number(m.wisp_peak_sigma).toFixed(0)}σ` : '';
+    const metricLine = [fwhmStr, wispStr].filter(Boolean).join(' · ') || (item.roi ? `${item.roi[3] - item.roi[2]}×${item.roi[1] - item.roi[0]}` : 'Full');
+
+    info.innerHTML = `
+      <div class="hist-mode">${String(item.mode || 'scan').replace(/_/g, ' ')}</div>
+      <div class="hist-id">${item.scan_id}</div>
+      <div class="hist-sub">${metricLine}</div>
+      <div class="hist-sub">${item.timestamp || ''}</div>
+    `;
+    card.appendChild(thumb);
+    card.appendChild(info);
+    card.addEventListener('click', () => applyScanRecord(item));
+    sc.appendChild(card);
+  }
+}
+
+// ── UI Event Wiring ───────────────────────────────────────────────────────
+$('form-u1-ip').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const raw = ($('input-u1-ip').value || '').trim();
+  if (!raw) return;
+
+  if (state.transportMode === 'companion') {
+    let host = raw, port = undefined;
+    if (raw.includes(':') && !raw.startsWith('[')) {
+      const parts = raw.split(':');
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+        host = parts[0];
+        port = Number(parts[1]);
+      }
+    }
+    try {
+      const res = await fetch('/api/astroscan/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(port ? { u1_ip: host, u1_port: port } : { u1_ip: host }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+      await pollStatus();
+      refreshLivePreview();
+      return;
+    } catch (err) {
+      showError(`Could not switch printer: ${err.message}`);
+      return;
+    }
+  }
+
+  applyDirectHost(raw);
+  updateBackendUI();
+  await pollStatus();
+  await ensureFactoryIQInBrowser();
+  refreshLivePreview();
+  loadScanHistory();
+});
+
+document.querySelectorAll('#backend-grid .backend-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.disabled) return;
+    state.backendPref = btn.dataset.backend;
+    updateBackendUI();
+  });
+});
+
+$('pill-backend').addEventListener('click', () => {
+  const order = state.webgpu.available ? ['auto', 'webgpu', 'wasm', 'printer'] : ['auto', 'wasm', 'printer'];
+  const idx = order.indexOf(state.backendPref);
+  state.backendPref = order[(idx + 1) % order.length];
+  updateBackendUI();
+});
+
+document.querySelectorAll('.mode-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    if (card.classList.contains('locked')) return;
+    selectMode(card.dataset.mode);
+  });
+});
+
+document.querySelectorAll('#seg-levels .btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.nLevels = Number(btn.dataset.levels);
+    document.querySelectorAll('#seg-levels .btn').forEach((b) => b.classList.toggle('active', b === btn));
+    updateModeLockUI();
+  });
+});
+
+$('btn-run-scan').addEventListener('click', () => launchScan());
+$('btn-run-cal-dark').addEventListener('click', () => launchScan('calibrate_dark'));
+$('btn-run-cal-focus').addEventListener('click', () => launchScan('calibrate_focus'));
+$('btn-cal-badge').addEventListener('click', () => {
+  if (isPrintingLocked()) {
+    showError('Blocked: Cannot run Dark Calibration while printing.');
+    return;
+  }
+  selectMode('calibrate_dark');
+  launchScan('calibrate_dark');
+});
+
+$('chk-sim-print').addEventListener('change', (ev) => {
+  state.simulatePrinting = Boolean(ev.target.checked);
+  $('lbl-sim-print').textContent = state.simulatePrinting ? 'ON (LOCKED)' : 'OFF';
+  $('lbl-sim-print').style.color = state.simulatePrinting ? 'var(--bad)' : 'var(--dim)';
+  pollStatus();
+  updateModeLockUI();
+});
+
+$('btn-roi-full').addEventListener('click', () => {
+  state.roiPreset = 'full';
+  state.roi = null;
+  updateRoiReadout();
+});
+$('btn-roi-center').addEventListener('click', () => {
+  state.roiPreset = 'center';
+  state.roi = [240, 840, 480, 1440];
+  updateRoiReadout();
+});
+$('btn-roi-custom').addEventListener('click', () => {
+  state.roiPreset = 'custom';
+  if (!state.roi) state.roi = [280, 780, 560, 1360];
+  setActiveLayer('live_cam', true);
+  updateRoiReadout();
+});
+$('btn-refresh-live').addEventListener('click', () => refreshLivePreview());
+
+document.querySelectorAll('#layer-tabs .ltab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.disabled) return;
+    setActiveLayer(btn.dataset.layer, false);
+  });
+});
+
+document.querySelectorAll('#zoom-seg .btn').forEach((btn) => {
+  btn.addEventListener('click', () => setZoom(btn.dataset.zoom === 'fit' ? 'fit' : Number(btn.dataset.zoom)));
+});
+
+$('btn-wipe-toggle').addEventListener('click', () => {
+  state.wipeEnabled = !state.wipeEnabled;
+  updateWipeToggleBtn();
+  drawStudioCanvas();
+});
+
+$('btn-dl-16bit').addEventListener('click', async () => {
+  const scan = state.currentScan;
+  const filename = $('btn-dl-16bit').dataset.filename || 'astroscan_16bit.png';
+  // Client-side lossless 16-bit PNG encoding directly from WebGPU/WASM output!
+  if (scan?.rgb16 && scan?.rgb16Size) {
+    const btn = $('btn-dl-16bit');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Encoding 16-bit PNG…';
+    try {
+      const [w, h] = scan.rgb16Size;
+      const pngBytes = await encodePng16(scan.rgb16, w, h);
+      const blob = new Blob([pngBytes], { type: 'image/png' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } finally {
+      btn.textContent = orig;
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  const url = $('btn-dl-16bit').dataset.url;
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url + (url.includes('?') ? '&' : '?') + 'download=1';
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
+
+$('btn-refresh-history').addEventListener('click', () => loadScanHistory());
+
+window.addEventListener('resize', () => {
+  drawRoiMiniCanvas();
+  drawStudioCanvas();
+});
+
+// Expose read-only debug handle for automated E2E QA
+window.__ASTROSCAN_DEBUG__ = {
+  getState: () => ({
+    transportMode: state.transportMode,
+    u1BaseUrl: state.u1BaseUrl,
+    backendPref: state.backendPref,
+    resolvedBackend: resolvedBrowserBackend(),
+    webgpuAvailable: state.webgpu.available,
+    webgpuAdapter: state.webgpu.adapterInfo?.description || null,
+    wasmLoaded: state.wasm.wasmLoaded,
+    mode: state.selectedMode,
+    nLevels: state.nLevels,
+    roi: state.roi,
+    activeLayer: state.activeLayer,
+    wipeEnabled: state.wipeEnabled,
+    wipePos: state.wipePos,
+    zoomMode: state.zoomMode,
+    currentScanId: state.currentScan?.scan_id || null,
+    scansCount: state.scans.length,
+    daemonOnline: Boolean(state.status?.daemon?.ok),
+    printingLocked: isPrintingLocked(),
+    activeJobId: state.activeJobId,
+    runningDirect: state.runningDirect,
+  }),
+  setBackend: (b) => { state.backendPref = b; updateBackendUI(); },
+  setWipePos: (p) => { state.wipePos = Math.max(0.02, Math.min(0.98, Number(p))); drawStudioCanvas(); },
+  setRoi: (r) => { state.roiPreset = r ? 'custom' : 'full'; state.roi = r ? clampRoi(r) : null; updateRoiReadout(); },
+};
+
+// Boot
+updateRoiReadout();
+detectTransportAndBoot();
+</script>
+</body>
+</html>
