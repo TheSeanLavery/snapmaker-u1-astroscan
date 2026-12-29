@@ -1608,22 +1608,30 @@ export async function runLiveQuickWebGPU(raw100SumU16, nFrames = 4, options = {}
     dispatch2D(enc, ctx, 'demosaicMalvar5x5', [uDem, cleanBuf, rgbBuf], w, h);
     device.queue.submit([enc.finish()]);
 
-    const [cleanRaw, rgbRaw] = await Promise.all([
-      readbackBuf(device, cleanBuf, N * 4),
-      readbackBuf(device, rgbBuf, 3 * N * 4),
-    ]);
-    const cleanCpu = new Float32Array(cleanRaw);
-    const rgbCpu = new Float32Array(rgbRaw);
+    let wb = options.wb || null;
+    let expScale = options.exposureScale;
+    let shadowLift = options.shadowLift;
+    let rgbCpu = null;
 
-    const wb = options.wb || (isFull && w === RAW_W && h === RAW_H
-      ? estimateWbGains(cleanCpu, w, h, true)
-      : [...DEFAULT_WB_GAINS]);
-    const autoTone = autoToneParamsFromRgbPlanar(rgbCpu, w, h, wb);
-    const expScale = options.exposureScale ?? autoTone.exposureScale;
-    const shadowLift = options.shadowLift ?? autoTone.shadowLift;
+    if (!options.fastVideo || !wb || expScale == null || shadowLift == null) {
+      const [cleanRaw, rgbRaw] = await Promise.all([
+        readbackBuf(device, cleanBuf, N * 4),
+        readbackBuf(device, rgbBuf, 3 * N * 4),
+      ]);
+      const cleanCpu = new Float32Array(cleanRaw);
+      rgbCpu = new Float32Array(rgbRaw);
+      if (!wb) {
+        wb = (isFull && w === RAW_W && h === RAW_H)
+          ? estimateWbGains(cleanCpu, w, h, true)
+          : [...DEFAULT_WB_GAINS];
+      }
+      const autoTone = autoToneParamsFromRgbPlanar(rgbCpu, w, h, wb);
+      if (expScale == null) expScale = autoTone.exposureScale;
+      if (shadowLift == null) shadowLift = autoTone.shadowLift;
+    }
 
     const { imageData, rgb16 } = await runToneMapPass(ctx, rgbBuf, w, h, cal.ccm, wb, expScale, shadowLift, cleanup);
-    const q = computeQualityMetrics(rgbCpu, w, h, 1, 1);
+    const q = options.fastVideo ? {} : computeQualityMetrics(rgbCpu, w, h, 1, 1);
     const solveMs = performance.now() - t0;
 
     return {
@@ -1744,25 +1752,32 @@ export async function runLiveHdrWebGPU(raw100SumU16, n100, raw400SumU16, n400, o
     dispatch2D(enc, ctx, 'demosaicMalvar5x5', [uDem, cleanBuf, rgbBuf], w, h);
     device.queue.submit([enc.finish()]);
 
-    const [cleanRaw, rgbRaw] = await Promise.all([
-      readbackBuf(device, cleanBuf, N * 4),
-      readbackBuf(device, rgbBuf, 3 * N * 4),
-    ]);
-    const cleanCpu = new Float32Array(cleanRaw);
-    const rgbCpu = new Float32Array(rgbRaw);
+    let wb = options.wb || null;
+    let expScale = options.exposureScale;
+    let shadowLift = options.shadowLift;
+    let rgbCpu = null;
 
-    const wb = options.wb || (isFull && w === RAW_W && h === RAW_H
-      ? estimateWbGains(cleanCpu, w, h, true)
-      : [...DEFAULT_WB_GAINS]);
-    const autoTone = autoToneParamsFromRgbPlanar(rgbCpu, w, h, wb);
-    const expScale = options.exposureScale ?? autoTone.exposureScale;
-    const shadowLift = options.shadowLift ?? autoTone.shadowLift;
+    if (!options.fastVideo || !wb || expScale == null || shadowLift == null) {
+      const [cleanRaw, rgbRaw] = await Promise.all([
+        readbackBuf(device, cleanBuf, N * 4),
+        readbackBuf(device, rgbBuf, 3 * N * 4),
+      ]);
+      const cleanCpu = new Float32Array(cleanRaw);
+      rgbCpu = new Float32Array(rgbRaw);
+      if (!wb) {
+        wb = (isFull && w === RAW_W && h === RAW_H)
+          ? estimateWbGains(cleanCpu, w, h, true)
+          : [...DEFAULT_WB_GAINS];
+      }
+      const autoTone = autoToneParamsFromRgbPlanar(rgbCpu, w, h, wb);
+      if (expScale == null) expScale = autoTone.exposureScale;
+      if (shadowLift == null) shadowLift = autoTone.shadowLift;
+    }
 
-    const [{ imageData, rgb16 }, spectral] = await Promise.all([
-      runToneMapPass(ctx, rgbBuf, w, h, cal.ccm, wb, expScale, shadowLift, cleanup),
-      runSpectralPass(ctx, rgbBuf, rgbCpu, w, h, wb, cleanup),
-    ]);
-    const q = computeQualityMetrics(rgbCpu, w, h, 1, 1);
+    const toneRes = await runToneMapPass(ctx, rgbBuf, w, h, cal.ccm, wb, expScale, shadowLift, cleanup);
+    const { imageData, rgb16 } = toneRes;
+    const spectral = options.fastVideo ? {} : await runSpectralPass(ctx, rgbBuf, rgbCpu, w, h, wb, cleanup);
+    const q = options.fastVideo ? {} : computeQualityMetrics(rgbCpu, w, h, 1, 1);
     const solveMs = performance.now() - t0;
 
     return {

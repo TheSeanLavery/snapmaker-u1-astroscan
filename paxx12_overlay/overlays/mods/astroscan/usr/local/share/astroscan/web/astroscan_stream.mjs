@@ -244,6 +244,103 @@ export async function parseAstroScanStream(response, onRecord = null) {
   return { records, frames };
 }
 
+/**
+ * Constant-RAM continuous streaming parser for `/stream/live_raw`.
+ * Never buffers historical frames — delivers each `(hdr, typedArray)` immediately.
+ */
+export async function streamAstroScanRecords(response, onRecord) {
+  if (!response || !response.body) {
+    throw new Error('Response has no readable stream body');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let pendingChunks = [];
+  let pendingLen = 0;
+
+  async function pullMore() {
+    const { value, done } = await reader.read();
+    if (done) return false;
+    if (value && value.byteLength > 0) {
+      pendingChunks.push(value);
+      pendingLen += value.byteLength;
+    }
+    return true;
+  }
+
+  function consumeBytes(n) {
+    const out = new Uint8Array(n);
+    let written = 0;
+    while (written < n && pendingChunks.length > 0) {
+      const head = pendingChunks[0];
+      const need = n - written;
+      if (head.byteLength <= need) {
+        out.set(head, written);
+        written += head.byteLength;
+        pendingChunks.shift();
+      } else {
+        out.set(head.subarray(0, need), written);
+        pendingChunks[0] = head.subarray(need);
+        written += need;
+      }
+    }
+    pendingLen -= written;
+    return out;
+  }
+
+  async function readLine() {
+    while (true) {
+      let offset = 0;
+      for (let i = 0; i < pendingChunks.length; i++) {
+        const chunk = pendingChunks[i];
+        const nl = chunk.indexOf(0x0a);
+        if (nl >= 0) {
+          const lineBytes = consumeBytes(offset + nl + 1);
+          return decoder.decode(lineBytes.subarray(0, lineBytes.byteLength - 1));
+        }
+        offset += chunk.byteLength;
+      }
+      if (!(await pullMore())) return null;
+    }
+  }
+
+  async function readExact(n) {
+    while (pendingLen < n) {
+      if (!(await pullMore())) return null;
+    }
+    return consumeBytes(n);
+  }
+
+  try {
+    while (true) {
+      const line = await readLine();
+      if (line === null) break;
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const hdr = JSON.parse(trimmed);
+      const binBytes = Number(hdr.bin_bytes || 0);
+      let arr = null;
+      if (binBytes > 0) {
+        const rawBytes = await readExact(binBytes);
+        if (!rawBytes) break;
+        const buf = rawBytes.byteOffset === 0 && rawBytes.byteLength === rawBytes.buffer.byteLength
+          ? rawBytes.buffer
+          : rawBytes.slice().buffer;
+        const dt = String(hdr.dtype || 'uint16').toLowerCase();
+        arr = (dt === 'uint16' || dt === '<u2' || dt === 'u2') ? new Uint16Array(buf)
+          : (dt === 'float32' || dt === '<f4' || dt === 'f4') ? new Float32Array(buf)
+          : new Uint8Array(buf);
+      }
+      if (onRecord) {
+        const keepGoing = await onRecord(hdr, arr);
+        if (keepGoing === false) break;
+      }
+    }
+  } finally {
+    try { await reader.cancel(); } catch (_) {}
+    try { reader.releaseLock(); } catch (_) {}
+  }
+}
+
 // ============================================================================
 // 3. Rockchip ISP32 Factory IQ JSON Parser (`gc2053_default_JX8006.json`)
 // ============================================================================

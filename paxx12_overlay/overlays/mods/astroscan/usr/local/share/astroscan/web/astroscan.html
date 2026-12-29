@@ -347,6 +347,7 @@
     <span class="pill" id="pill-daemon" title="On-printer u1_astroscan_daemon footprint (24 MB cgroup cap, nice 19, idle I/O)">RSS: -- / 24 MB | nice -- | --</span>
 
     <div class="spacer"></div>
+    <button class="pill ok clickable" id="btn-isp-hdr" title="Toggle RK3562 hardware ISP32 ADRC Live HDR (15fps, 0% CPU) for Fluidd/WebRTC live stream">⚡ ISP HDR: --</button>
     <button class="pill purple clickable" id="pill-backend" title="Active compute backend — click to cycle Auto / WebGPU / FTLC-WASM / On-Printer C">⚡ Compute: Detecting…</button>
     <button class="pill warn clickable" id="btn-cal-badge" title="Calibration status — click to run Dark Calibration">⚠ Checking Calibration…</button>
   </header>
@@ -517,6 +518,8 @@
 
         <div class="spacer"></div>
 
+        <button class="btn sm" id="btn-live-raw" title="Stream continuous 10-bit linear base-ISO RAW (~5-8 fps, 0 Z-move, WebGPU/WASM)">🔴 Live 10-bit RAW</button>
+        <button class="btn sm" id="btn-live-hdr" title="Stream continuous 15-stop dual-exposure 100ms+400ms RAW HDR (~1.2 fps, 0 Z-move)">🌈 Live 15-Stop HDR</button>
         <button class="btn sm active" id="btn-wipe-toggle" title="Toggle Before (Stock U1 JPEG) vs After (AstroScan) wipe slider" disabled>◫ Wipe: ON</button>
         <div class="seg" id="zoom-seg">
           <button class="btn sm active" data-zoom="fit">Fit</button>
@@ -572,6 +575,7 @@ import {
   RAW_W,
   RAW_H,
   parseAstroScanStream,
+  streamAstroScanRecords,
   BrowserCalStore,
   encodePng16,
   imageDataToBlobUrl,
@@ -626,6 +630,12 @@ const state = {
   roi: [240, 840, 480, 1440],
   liveImg: null,
   liveImgLoaded: false,
+  liveStreamMode: null,      // null | 'single' | 'hdr'
+  liveStreamCtrl: null,      // AbortController
+  liveStreamBitmap: null,    // ImageBitmap of latest decoded RAW/HDR frame
+  liveStreamFps: 0,
+  liveStreamMs: 0,
+  liveStreamFrames: 0,
   activeJobId: null,
   activeJob: null,
   runningDirect: false,
@@ -965,6 +975,20 @@ function renderStatus(data) {
   } else {
     dPill.textContent = 'RSS: -- / 24 MB | nice 19 | idle I/O';
     dPill.className = 'pill';
+  }
+
+  const ispBtn = $('btn-isp-hdr');
+  if (ispBtn) {
+    if (!online) {
+      ispBtn.textContent = '⚡ ISP HDR: --';
+      ispBtn.className = 'pill clickable';
+    } else if (d.isp_hdr_enabled) {
+      ispBtn.textContent = '⚡ ISP HDR: ON (15fps)';
+      ispBtn.className = 'pill ok clickable';
+    } else {
+      ispBtn.textContent = 'ISP HDR: OFF (Stock)';
+      ispBtn.className = 'pill clickable';
+    }
   }
 
   $('lbl-cam-owner').textContent = `CAM: ${d.camera_owner || (online ? 'live' : 'offline')}`;
@@ -1801,13 +1825,21 @@ function setZoom(z) {
 }
 
 function getActiveAfterImage() {
-  if (state.activeLayer === 'live_cam') return state.liveImgLoaded ? state.liveImg : null;
+  if (state.activeLayer === 'live_cam') {
+    if (state.liveStreamMode && state.liveStreamBitmap) return state.liveStreamBitmap;
+    return state.liveImgLoaded ? state.liveImg : null;
+  }
   const url = state.currentScan?.urls?.[state.activeLayer];
   return url ? (state.imgCache.get(url) || null) : null;
 }
 
 function getActiveBeforeImage() {
-  if (state.activeLayer === 'live_cam') return null;
+  if (state.activeLayer === 'live_cam') {
+    if (state.liveStreamMode && state.liveStreamBitmap && state.liveImgLoaded && state.liveImg) {
+      return { img: state.liveImg, isCropped: false };
+    }
+    return null;
+  }
   if (String(state.currentScan?.mode || '').startsWith('calibrate')) return null;
   const url = state.currentScan?.urls?.stock_before;
   if (url && state.imgCache.get(url)) {
@@ -1842,7 +1874,9 @@ function drawStudioCanvas() {
   }
 
   const afterImg = getActiveAfterImage();
-  if (!afterImg || !afterImg.naturalWidth) {
+  const imgNatW = afterImg ? (afterImg.naturalWidth || afterImg.width || 0) : 0;
+  const imgNatH = afterImg ? (afterImg.naturalHeight || afterImg.height || 0) : 0;
+  if (!afterImg || !imgNatW) {
     $('badge-before').style.display = 'none';
     $('badge-after').textContent = state.activeLayer === 'live_cam'
       ? 'LIVE CAMERA · Waiting for frame…'
@@ -1857,8 +1891,8 @@ function drawStudioCanvas() {
 
   const pad = 28 * dpr;
   const scanRoiForAspect = state.activeLayer !== 'live_cam' ? state.currentScan?.roi : null;
-  let physW = afterImg.naturalWidth;
-  let physH = afterImg.naturalHeight;
+  let physW = imgNatW;
+  let physH = imgNatH;
   if (scanRoiForAspect && scanRoiForAspect.length === 4) {
     const rw = Math.max(1, scanRoiForAspect[3] - scanRoiForAspect[2]);
     const rh = Math.max(1, scanRoiForAspect[1] - scanRoiForAspect[0]);
@@ -1884,7 +1918,8 @@ function drawStudioCanvas() {
   ctx.imageSmoothingQuality = 'high';
 
   const beforeInfo = getActiveBeforeImage();
-  const showWipe = state.activeLayer !== 'live_cam' && state.wipeEnabled && beforeInfo && beforeInfo.img;
+  const isLiveStreamActive = state.activeLayer === 'live_cam' && Boolean(state.liveStreamMode && state.liveStreamBitmap);
+  const showWipe = (state.activeLayer !== 'live_cam' || isLiveStreamActive) && state.wipeEnabled && beforeInfo && beforeInfo.img;
 
   if (showWipe) {
     const splitX = dx + dw * state.wipePos;
@@ -1938,20 +1973,35 @@ function drawStudioCanvas() {
     ctx.fillText('◀▶', splitX, hy);
 
     $('badge-before').style.display = 'block';
-    $('badge-after').textContent = `AFTER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
+    if (isLiveStreamActive) {
+      const modeTag = state.liveStreamMode === 'hdr' ? '🌈 LIVE 15-STOP RAW HDR' : '🔴 LIVE 10-BIT RAW';
+      const beTag = (state.webgpu.available && state.backendPref !== 'wasm') ? 'WebGPU' : 'FTLC-WASM';
+      $('badge-before').textContent = 'BEFORE · Live ISP Cam';
+      $('badge-after').textContent = `${modeTag} · ${state.liveStreamFps.toFixed(1)} fps · ${Math.round(state.liveStreamMs)} ms (${beTag})`;
+    } else {
+      $('badge-before').textContent = 'BEFORE · Stock U1 JPEG';
+      $('badge-after').textContent = `AFTER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
+    }
     $('vp-hint').textContent = 'Drag cyan slider to wipe Before/After · Drag image to pan · Scroll to zoom · Double-click to Fit';
   } else {
     ctx.drawImage(afterImg, dx, dy, dw, dh);
     $('badge-before').style.display = 'none';
-    $('badge-after').textContent = state.activeLayer === 'live_cam'
-      ? 'LIVE CAMERA · Click & drag to set ROI'
-      : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
-    $('vp-hint').textContent = state.activeLayer === 'live_cam'
-      ? 'Click & drag directly on live view to select ROI · Scroll to zoom'
-      : 'Drag to pan · Scroll to zoom · Double-click to Fit';
+    if (isLiveStreamActive) {
+      const modeTag = state.liveStreamMode === 'hdr' ? '🌈 LIVE 15-STOP RAW HDR' : '🔴 LIVE 10-BIT RAW';
+      const beTag = (state.webgpu.available && state.backendPref !== 'wasm') ? 'WebGPU' : 'FTLC-WASM';
+      $('badge-after').textContent = `${modeTag} · ${state.liveStreamFps.toFixed(1)} fps · ${Math.round(state.liveStreamMs)} ms (${beTag})`;
+      $('vp-hint').textContent = 'Streaming live 10-bit RAW · Toggle Wipe ON to compare vs ISP Cam · Click Stop when done';
+    } else {
+      $('badge-after').textContent = state.activeLayer === 'live_cam'
+        ? 'LIVE CAMERA · Click & drag to set ROI'
+        : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
+      $('vp-hint').textContent = state.activeLayer === 'live_cam'
+        ? 'Click & drag directly on live view to select ROI · Scroll to zoom'
+        : 'Drag to pan · Scroll to zoom · Double-click to Fit';
+    }
   }
 
-  if (state.activeLayer === 'live_cam') {
+  if (state.activeLayer === 'live_cam' && !isLiveStreamActive) {
     const [y0, y1, x0, x1] = effectiveRoi();
     const rx = dx + (x0 / SENSOR_W) * dw;
     const ry = dy + (y0 / SENSOR_H) * dh;
@@ -2336,6 +2386,199 @@ $('btn-dl-16bit').addEventListener('click', async () => {
 });
 
 $('btn-refresh-history').addEventListener('click', () => loadScanHistory());
+
+// ── Hardware ISP32 Live HDR Toggle + Continuous Live RAW / 15-Stop HDR Stream ──
+function updateLiveStreamButtons() {
+  const bRaw = $('btn-live-raw');
+  const bHdr = $('btn-live-hdr');
+  if (bRaw) {
+    bRaw.classList.toggle('active', state.liveStreamMode === 'single');
+    bRaw.textContent = state.liveStreamMode === 'single' ? '⏹ Stop RAW Stream' : '🔴 Live 10-bit RAW';
+  }
+  if (bHdr) {
+    bHdr.classList.toggle('active', state.liveStreamMode === 'hdr');
+    bHdr.textContent = state.liveStreamMode === 'hdr' ? '⏹ Stop HDR Stream' : '🌈 Live 15-Stop HDR';
+  }
+  const wipeBtn = $('btn-wipe-toggle');
+  if (wipeBtn && state.liveStreamMode) {
+    wipeBtn.disabled = false;
+  }
+}
+
+function stopLiveRawStream() {
+  if (state.liveStreamCtrl) {
+    try { state.liveStreamCtrl.abort(); } catch (_) {}
+    state.liveStreamCtrl = null;
+  }
+  state.liveStreamMode = null;
+  if (state.liveStreamBitmap) {
+    try { state.liveStreamBitmap.close(); } catch (_) {}
+    state.liveStreamBitmap = null;
+  }
+  state.liveStreamFps = 0;
+  state.liveStreamMs = 0;
+  updateLiveStreamButtons();
+  drawStudioCanvas();
+  setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2600);
+}
+
+async function startLiveRawStream(mode = 'single') {
+  if (state.liveStreamMode === mode) {
+    stopLiveRawStream();
+    return;
+  }
+  if (state.liveStreamMode) {
+    stopLiveRawStream();
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  if (state.runningDirect || state.activeJobId) {
+    renderPipeline(0, 0, 'Wait for active scan to finish before starting Live RAW Stream.', true);
+    return;
+  }
+
+  await ensureFactoryIQInBrowser();
+  const cal = await state.calStore.loadCalibration(false);
+  const ctrl = new AbortController();
+  state.liveStreamMode = mode;
+  state.liveStreamCtrl = ctrl;
+  state.liveStreamFrames = 0;
+  state.liveStreamFps = 0;
+  state.liveStreamMs = 0;
+  state.activeLayer = 'live_cam';
+  document.querySelectorAll('.ltab').forEach((b) => b.classList.toggle('active', b.dataset.layer === 'live_cam'));
+  updateLiveStreamButtons();
+  renderPipeline(0, 25, `Starting continuous ${mode === 'hdr' ? '15-Stop Dual-Exposure RAW HDR' : '10-bit Base-ISO RAW'} stream (0 Z-move)...`);
+
+  const useGpu = state.webgpu.available && state.backendPref !== 'wasm';
+  let cachedWb = null;
+  let cachedExp = null;
+  let cachedSh = null;
+  let pending100 = null;
+  let lastFrameT = performance.now();
+
+  try {
+    const qs = mode === 'hdr'
+      ? 'mode=hdr&exp_100_rows=3375&exp_400_rows=13500&gain_hdr=64'
+      : 'mode=single&exp_rows=2250&gain=128';
+    const resp = await fetch(`${getDirectPrefix()}/stream/live_raw?${qs}`, {
+      method: 'GET',
+      signal: ctrl.signal,
+      cache: 'no-store',
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`Live RAW stream HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+    }
+
+    await streamAstroScanRecords(resp, async (hdr, arr) => {
+      if (state.liveStreamMode !== mode) return false;
+      if (!arr || hdr.type !== 'frame') return true;
+
+      let res = null;
+      const tSolve = performance.now();
+      const recalTone = (state.liveStreamFrames % 12) === 0;
+      const opts = {
+        calibration: cal,
+        roi: null,
+        fastVideo: true,
+        wb: recalTone ? null : cachedWb,
+        exposureScale: recalTone ? null : cachedExp,
+        shadowLift: recalTone ? null : cachedSh,
+      };
+
+      if (mode === 'single' && hdr.name === 'live_raw') {
+        res = useGpu
+          ? await runLiveQuickWebGPU(arr, 1, opts)
+          : await runLiveQuickWasm(arr, 1, opts);
+      } else if (mode === 'hdr') {
+        if (hdr.name === 'live_hdr_100') {
+          pending100 = arr;
+          return true;
+        }
+        if (hdr.name === 'live_hdr_400' && pending100) {
+          res = useGpu
+            ? await runLiveHdrWebGPU(pending100, 1, arr, 1, opts)
+            : await runLiveHdrWasm(pending100, 1, arr, 1, opts);
+          pending100 = null;
+        }
+      }
+
+      if (res && res.imageData) {
+        if (res.metrics?.wb_gains) cachedWb = res.metrics.wb_gains;
+        if (res.metrics?.tone) {
+          cachedExp = res.metrics.tone.exposure_scale;
+          cachedSh = res.metrics.tone.shadow_lift;
+        }
+        const solveMs = performance.now() - tSolve;
+        const now = performance.now();
+        const dt = Math.max(1e-3, (now - lastFrameT) / 1000);
+        lastFrameT = now;
+        const instFps = 1.0 / dt;
+        state.liveStreamFps = state.liveStreamFrames === 0 ? instFps : (0.7 * state.liveStreamFps + 0.3 * instFps);
+        state.liveStreamMs = solveMs;
+        state.lastSolveMs = solveMs;
+        state.liveStreamFrames += 1;
+
+        const bmp = await createImageBitmap(res.imageData);
+        if (state.liveStreamBitmap) {
+          try { state.liveStreamBitmap.close(); } catch (_) {}
+        }
+        state.liveStreamBitmap = bmp;
+        updateBackendUI();
+        drawStudioCanvas();
+        renderPipeline(
+          4,
+          100,
+          `Streaming ${mode === 'hdr' ? '15-Stop RAW HDR' : '10-bit Base-ISO RAW'} · Frame #${state.liveStreamFrames} (${state.liveStreamFps.toFixed(1)} fps, ${Math.round(solveMs)} ms)`,
+          false,
+          true
+        );
+      }
+      return true;
+    });
+  } catch (err) {
+    if (err?.name !== 'AbortError') {
+      renderPipeline(0, 0, `Live RAW stream error: ${err.message || err}`, true);
+    }
+  } finally {
+    if (state.liveStreamCtrl === ctrl) {
+      stopLiveRawStream();
+    }
+  }
+}
+
+$('btn-live-raw')?.addEventListener('click', () => startLiveRawStream('single'));
+$('btn-live-hdr')?.addEventListener('click', () => startLiveRawStream('hdr'));
+
+$('btn-isp-hdr')?.addEventListener('click', async () => {
+  const cur = Boolean(state.status?.daemon?.isp_hdr_enabled);
+  const target = !cur;
+  const btn = $('btn-isp-hdr');
+  btn.disabled = true;
+  btn.textContent = target ? '⚡ Enabling ISP HDR…' : 'Reverting Stock ISP…';
+  try {
+    const resp = await fetch(`${getDirectPrefix()}/isp_hdr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enable: target }),
+    });
+    const j = await resp.json();
+    if (!resp.ok || !j.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+    renderPipeline(4, 100, j.message || 'ISP HDR updated!', false, true);
+    setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2500);
+  } catch (e) {
+    renderPipeline(0, 0, `ISP HDR toggle failed: ${e.message}`, true);
+    pollStatus();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+window.addEventListener('beforeunload', () => {
+  if (state.liveStreamCtrl) {
+    try { state.liveStreamCtrl.abort(); } catch (_) {}
+  }
+});
 
 window.addEventListener('resize', () => {
   drawRoiMiniCanvas();

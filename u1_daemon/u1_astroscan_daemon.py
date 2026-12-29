@@ -86,6 +86,25 @@ def _resolve_web_dir() -> str:
     return "/usr/local/share/astroscan/web"
 
 
+def _resolve_isp_tuner() -> str:
+    for cand in (
+        "/usr/local/bin/astroscan_tune_isp_hdr.py",
+        os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "paxx12_overlay", "tune_isp_hdr.py")),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return "/usr/local/bin/astroscan_tune_isp_hdr.py"
+
+
+def _is_isp_hdr_enabled() -> bool:
+    try:
+        with open(IQ_JSON_PATH, "r", encoding="utf-8") as f:
+            iq = json.load(f)
+        return bool(iq["main_scene"][0]["sub_scene"][0]["scene_isp32"]["adrc_calib_v12_lite"]["DrcTuningPara"].get("Enable", 0))
+    except Exception:
+        return False
+
+
 def _resolve_standalone_cli() -> str:
     for cand in (
         "/usr/local/bin/astroscan_u1_arm64",
@@ -1427,6 +1446,8 @@ def handle_health(conn: socket.socket) -> None:
         "web_ui_available": web_ui_ok,
         "wasm_available": wasm_ok,
         "standalone_cli_available": cli_ok,
+        "isp_hdr_enabled": _is_isp_hdr_enabled(),
+        "isp_hdr_tuner_available": os.path.isfile(_resolve_isp_tuner()),
         "zero_pc_ready": bool(web_ui_ok),
         "tmp_dir": TMP_DIR,
         "tmp_files": count_tmp_files(TMP_DIR),
@@ -2737,6 +2758,313 @@ def handle_render_standalone(conn: socket.socket, params: dict) -> None:
         STATE.lock.release()
 
 
+def _read_exact_from_pipe(stream, n_bytes: int) -> bytes | None:
+    """Read exactly n_bytes from a subprocess stdout pipe without extra copies."""
+    buf = bytearray()
+    while len(buf) < n_bytes:
+        chunk = stream.read(n_bytes - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _stream_single_pipe_frame(
+    proc_stdout,
+    writer: ChunkedWriter,
+    frame_meta: dict,
+    conn: socket.socket,
+) -> bool:
+    """Read one BA10 frame from v4l2-ctl stdout in 60-row bands and stream uint16 directly (< 0.4 MB RAM)."""
+    hdr = dict(frame_meta)
+    hdr.setdefault("type", "frame")
+    hdr["dtype"] = "uint16"
+    hdr["shape"] = [RAW_H, RAW_W]
+    hdr["n_frames"] = 1
+
+    # Peek first band BEFORE emitting frame header so clean EOF ends stream without corrupt record
+    first_rows = min(BAND_ROWS, RAW_H)
+    first_raw = _read_exact_from_pipe(proc_stdout, first_rows * RAW_STRIDE)
+    if first_raw is None:
+        return False
+
+    writer.write_record_header(hdr, bin_bytes=U16_FRAME_BYTES)
+    out_u16 = array.array("H", [0]) * (BAND_ROWS * RAW_W)
+
+    for y0 in range(0, RAW_H, BAND_ROWS):
+        rows = min(BAND_ROWS, RAW_H - y0)
+        if y0 == 0:
+            raw_buf = first_raw
+        else:
+            raw_buf = _read_exact_from_pipe(proc_stdout, rows * RAW_STRIDE)
+            if raw_buf is None:
+                return False
+        if rows != BAND_ROWS:
+            out_u16 = array.array("H", [0]) * (rows * RAW_W)
+        ACCEL.unpack_band(raw_buf, rows, out_u16)
+        writer.write_chunk(memoryview(out_u16).cast("B"))
+    return True
+
+
+def handle_stream_live_raw(conn: socket.socket, params: dict) -> None:
+    """Continuous Zero-Disk Live 10-bit RAW (`single`) or 15-Stop Dual-Exposure HDR (`hdr`) stream.
+
+    SAFE MID-PRINT: Zero XY moves, zero Z moves, zero disk writes, zero `/dev/shm`.
+    Streams `application/x-astroscan-stream` frames until client disconnects, then
+    immediately terminates `v4l2-ctl` and restores stock `rkaiq_3A` + `S99v4l2-mpp-mipi`.
+    """
+    stream_mode = str(params.get("mode", "single")).strip().lower()
+    if stream_mode not in ("single", "hdr"):
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_mode", "allowed": ["single", "hdr"]})
+        return
+
+    exp_single = int(params.get("exp_rows", 2250))  # 66.67ms = exact 300 Hz PWM harmonic (~7-10 fps)
+    vb_single = _auto_vblank(exp_single, params.get("vblank"))
+    gain_single = int(params.get("gain", 128))
+    exp_100 = int(params.get("exp_100_rows", EXP_100MS_ROWS))
+    vb_100 = _auto_vblank(exp_100, params.get("vblank_100"))
+    exp_400 = int(params.get("exp_400_rows", EXP_400MS_ROWS))
+    vb_400 = _auto_vblank(exp_400, params.get("vblank_400"))
+    gain_hdr = int(params.get("gain_hdr", BASE_GAIN))
+    max_frames = int(params.get("max_frames", 0))  # 0 = stream until client disconnects
+
+    if not STATE.lock.acquire(blocking=False):
+        _send_json(conn, 409, "Conflict", {"ok": False, "error": "busy", "active_job": STATE.active_job})
+        return
+
+    STATE.active_job = f"live_stream_{stream_mode}"
+    writer = ChunkedWriter(conn)
+    conn.settimeout(30.0)
+    proc = None
+    seq = 0
+    try:
+        log_event("LIVE_RAW_STREAM_START", mode=stream_mode, exp=exp_single if stream_mode == "single" else f"{exp_100}/{exp_400}")
+        pause_live_camera_for_raw()
+
+        # Configure V4L2 BA10 format once
+        subprocess.run(
+            ["v4l2-ctl", "-d", VIDEO_DEV, f"--set-fmt-video=width={RAW_W},height={RAW_H},pixelformat=BA10"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=5,
+        )
+
+        writer.send_stream_headers()
+        writer.write_json_record(
+            {
+                "type": "meta",
+                "mode": f"live_stream_{stream_mode}",
+                "stream_mode": stream_mode,
+                "width": RAW_W,
+                "height": RAW_H,
+                "bayer": "GRBG",
+                "exp_rows": exp_single if stream_mode == "single" else exp_100,
+                "exp_400_rows": exp_400 if stream_mode == "hdr" else 0,
+                "gain": gain_single if stream_mode == "single" else gain_hdr,
+            }
+        )
+
+        if stream_mode == "single":
+            # Single persistent v4l2-ctl pipe -> zero fork-per-frame overhead, zero disk writes!
+            subprocess.run(
+                [
+                    "v4l2-ctl", "-d", SUBDEV_DEV,
+                    f"--set-ctrl=vertical_blanking={vb_single},exposure={exp_single},analogue_gain={gain_single}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+            cmd = [
+                "v4l2-ctl", "-d", VIDEO_DEV,
+                "--stream-mmap=3",
+                "--stream-skip=2",
+                "--stream-to=-",
+            ]
+            if max_frames > 0:
+                cmd.append(f"--stream-count={max_frames}")
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=262144)
+            STATE.active_proc = proc
+            while not _SHUTDOWN_EVENT.is_set():
+                if not _check_client_alive(conn):
+                    raise ClientAbortError("Client disconnected from live_raw single stream")
+                t_f = time.monotonic()
+                ok = _stream_single_pipe_frame(
+                    proc.stdout,
+                    writer,
+                    {
+                        "name": "live_raw",
+                        "seq": seq,
+                        "exp_rows": exp_single,
+                        "gain": gain_single,
+                        "ts": round(t_f, 3),
+                    },
+                    conn,
+                )
+                if not ok:
+                    break
+                seq += 1
+                if max_frames > 0 and seq >= max_frames:
+                    break
+        else:
+            # Dual-exposure 100ms + 400ms continuous 15-stop HDR stream (zero disk writes!)
+            while not _SHUTDOWN_EVENT.is_set():
+                if not _check_client_alive(conn):
+                    raise ClientAbortError("Client disconnected from live_raw hdr stream")
+
+                # Short 100ms frame
+                subprocess.run(
+                    [
+                        "v4l2-ctl", "-d", SUBDEV_DEV,
+                        f"--set-ctrl=vertical_blanking={vb_100},exposure={exp_100},analogue_gain={gain_hdr}",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+                proc = subprocess.Popen(
+                    ["v4l2-ctl", "-d", VIDEO_DEV, "--stream-mmap=3", "--stream-skip=2", "--stream-count=1", "--stream-to=-"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=262144,
+                )
+                STATE.active_proc = proc
+                ok100 = _stream_single_pipe_frame(
+                    proc.stdout,
+                    writer,
+                    {"name": "live_hdr_100", "seq": seq, "exp_rows": exp_100, "gain": gain_hdr},
+                    conn,
+                )
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                STATE.active_proc = None
+                proc = None
+                if not ok100:
+                    break
+
+                if not _check_client_alive(conn):
+                    raise ClientAbortError("Client disconnected mid HDR pair")
+
+                # Long 400ms frame (3-frame skip for clean GC2053 exposure settle)
+                subprocess.run(
+                    [
+                        "v4l2-ctl", "-d", SUBDEV_DEV,
+                        f"--set-ctrl=vertical_blanking={vb_400},exposure={exp_400},analogue_gain={gain_hdr}",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+                proc = subprocess.Popen(
+                    ["v4l2-ctl", "-d", VIDEO_DEV, "--stream-mmap=3", "--stream-skip=3", "--stream-count=1", "--stream-to=-"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=262144,
+                )
+                STATE.active_proc = proc
+                ok400 = _stream_single_pipe_frame(
+                    proc.stdout,
+                    writer,
+                    {"name": "live_hdr_400", "seq": seq, "exp_rows": exp_400, "gain": gain_hdr},
+                    conn,
+                )
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+                STATE.active_proc = None
+                proc = None
+                if not ok400:
+                    break
+
+                seq += 1
+                if max_frames > 0 and seq >= max_frames:
+                    break
+
+        writer.write_json_record({"type": "done", "ok": True, "frames": seq, "rss_mb": get_rss_mb()})
+        writer.finish()
+        log_event("LIVE_RAW_STREAM_DONE", mode=stream_mode, frames=seq, rss_mb=get_rss_mb())
+    except (ClientAbortError, BrokenPipeError, ConnectionResetError, OSError) as e:
+        log_event("LIVE_RAW_STREAM_STOP", mode=stream_mode, frames=seq, reason=repr(str(e)))
+    except Exception as e:
+        log_event("LIVE_RAW_STREAM_ERR", mode=stream_mode, frames=seq, err=repr(str(e)))
+        if not writer.headers_sent:
+            _send_json(conn, 500, "Internal Server Error", {"ok": False, "error": str(e)})
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        STATE.active_proc = None
+        STATE.restore_camera_and_led(reason=f"live_stream_{stream_mode}_finally")
+        malloc_trim()
+        STATE.active_job = None
+        STATE.lock.release()
+
+
+def handle_isp_hdr(conn: socket.socket, method: str, params: dict) -> None:
+    """Query (`GET /isp_hdr`) or toggle (`POST /isp_hdr` {enable: bool}) RK3562 ISP32 Hardware Live HDR."""
+    tuner = _resolve_isp_tuner()
+    if method == "GET":
+        _send_json(
+            conn,
+            200,
+            "OK",
+            {
+                "ok": True,
+                "enabled": _is_isp_hdr_enabled(),
+                "tuner_available": os.path.isfile(tuner),
+            },
+        )
+        return
+
+    if not os.path.isfile(tuner):
+        _send_json(conn, 501, "Not Implemented", {"ok": False, "error": "isp_tuner_missing"})
+        return
+    if not STATE.lock.acquire(blocking=False):
+        _send_json(conn, 409, "Conflict", {"ok": False, "error": "busy", "active_job": STATE.active_job})
+        return
+    STATE.active_job = "isp_hdr_toggle"
+    try:
+        enable = _truthy(params.get("enable", True))
+        flag = "--apply" if enable else "--revert"
+        proc = subprocess.run(
+            ["/usr/bin/python3", tuner, flag],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=25,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode("utf-8", errors="replace")[-300:])
+        STATE.last_restore_mono = time.monotonic()
+        _send_json(
+            conn,
+            200,
+            "OK",
+            {
+                "ok": True,
+                "enabled": _is_isp_hdr_enabled(),
+                "message": "Hardware ISP32 Live HDR enabled (15fps ADRC)" if enable else "Factory ISP profile restored",
+            },
+        )
+    except Exception as e:
+        _send_json(conn, 500, "Internal Server Error", {"ok": False, "error": str(e)})
+    finally:
+        STATE.active_job = None
+        STATE.lock.release()
+
+
 def _handle_client(conn: socket.socket, _addr) -> None:
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2766,6 +3094,22 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             return
         if method == "GET" and path == "/stock_jpeg":
             handle_stock_jpeg(conn, query)
+            return
+        if method in ("GET", "POST") and path == "/isp_hdr":
+            try:
+                params = _merge_params(query, body)
+            except ValueError as e:
+                _send_json(conn, 400, "Bad Request", {"ok": False, "error": str(e)})
+                return
+            handle_isp_hdr(conn, method, params)
+            return
+        if method in ("GET", "POST") and path == "/stream/live_raw":
+            try:
+                params = _merge_params(query, body)
+            except ValueError as e:
+                _send_json(conn, 400, "Bad Request", {"ok": False, "error": str(e)})
+                return
+            handle_stream_live_raw(conn, params)
             return
 
         if method == "POST" and path == "/render/standalone":

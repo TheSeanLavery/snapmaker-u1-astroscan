@@ -44,6 +44,11 @@ if [ -f "$CLI_SRC" ]; then
     chmod 0755 /usr/local/bin/astroscan_u1_arm64
 fi
 
+if [ -f "$SCRIPT_DIR/tune_isp_hdr.py" ]; then
+    cp "$SCRIPT_DIR/tune_isp_hdr.py" /usr/local/bin/astroscan_tune_isp_hdr.py
+    chmod 0755 /usr/local/bin/astroscan_tune_isp_hdr.py
+fi
+
 if [ -f "$WEB_SRC/astroscan.html" ]; then
     for wf in astroscan.html astroscan_stream.mjs astroscan_webgpu.mjs astroscan_wasm.mjs astroscan_core.wasm; do
         if [ -f "$WEB_SRC/$wf" ]; then
