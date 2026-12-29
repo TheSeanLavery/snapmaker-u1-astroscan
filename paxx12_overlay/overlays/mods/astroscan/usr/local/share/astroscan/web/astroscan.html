@@ -2066,6 +2066,7 @@ function drawStudioCanvas() {
     const ry = dy + (y0 / SENSOR_H) * dh;
     const rw = ((x1 - x0) / SENSOR_W) * dw;
     const rh = ((y1 - y0) / SENSOR_H) * dh;
+    state.lastRoiRect = state.roi !== null ? { x: rx, y: ry, w: rw, h: rh, dpr } : null;
     if (state.roi !== null) {
       ctx.fillStyle = 'rgba(4,8,14,0.45)';
       ctx.fillRect(dx, dy, dw, ry - dy);
@@ -2076,6 +2077,21 @@ function drawStudioCanvas() {
     ctx.strokeStyle = '#38e8ff';
     ctx.lineWidth = 2.2 * dpr;
     ctx.strokeRect(rx, ry, rw, rh);
+    if (state.roi !== null) {
+      // Visible corner & edge grab handles for effortless move/resize
+      const hs = 8 * dpr;
+      const pts = [
+        [rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
+        [rx + rw * 0.5, ry], [rx + rw * 0.5, ry + rh], [rx, ry + rh * 0.5], [rx + rw, ry + rh * 0.5],
+      ];
+      ctx.fillStyle = '#38e8ff';
+      ctx.strokeStyle = '#07101c';
+      ctx.lineWidth = 1.6 * dpr;
+      for (const [hx, hy] of pts) {
+        ctx.fillRect(hx - hs * 0.5, hy - hs * 0.5, hs, hs);
+        ctx.strokeRect(hx - hs * 0.5, hy - hs * 0.5, hs, hs);
+      }
+    }
     ctx.fillStyle = 'rgba(8,14,24,0.85)';
     const lbl = `${x1 - x0}×${y1 - y0} px → 4×-V (${(x1 - x0) * 4}×${(y1 - y0) * 4})`;
     ctx.font = `700 ${Math.round(11 * dpr)}px ui-monospace,monospace`;
@@ -2085,6 +2101,8 @@ function drawStudioCanvas() {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(lbl, rx + 7 * dpr, Math.max(dy, ry - 22 * dpr) + 9.5 * dpr);
+  } else {
+    state.lastRoiRect = null;
   }
 
   ctx.strokeStyle = 'rgba(43,66,99,0.85)';
@@ -2095,6 +2113,9 @@ function drawStudioCanvas() {
 
 (() => {
   const c = $('studio-canvas');
+  let roiDragMode = null; // null | 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e'
+  let roiDragOrigin = null; // { startSp: [x,y], startRoi: [y0,y1,x0,x1] }
+
   function canvasPt(ev) {
     const rect = c.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -2113,11 +2134,37 @@ function drawStudioCanvas() {
     const splitX = r.x + r.w * state.wipePos;
     return Math.abs(px - splitX) <= 26 * r.dpr;
   }
-  function shouldDrawRoiOnMain(ev) {
-    if (state.activeLayer !== 'live_cam' || state.liveStreamMode) return false;
-    // Draw ROI only when explicitly in Custom Drag Box mode (at Fit) or holding Shift+drag;
-    // otherwise dragging cleanly pans the image!
-    return ev.shiftKey || (state.roiPreset === 'custom' && state.zoomScale <= 1.02);
+  function hitTestRoiBox(px, py) {
+    if (state.activeLayer !== 'live_cam' || state.liveStreamMode || !state.lastRoiRect || !state.roi) return null;
+    const b = state.lastRoiRect;
+    const ch = 14 * b.dpr; // corner hit radius
+    const eh = 10 * b.dpr; // edge hit radius
+    const nearL = Math.abs(px - b.x) <= ch;
+    const nearR = Math.abs(px - (b.x + b.w)) <= ch;
+    const nearT = Math.abs(py - b.y) <= ch;
+    const nearB = Math.abs(py - (b.y + b.h)) <= ch;
+    if (nearL && nearT) return 'nw';
+    if (nearR && nearT) return 'ne';
+    if (nearL && nearB) return 'sw';
+    if (nearR && nearB) return 'se';
+    if (px >= b.x - eh && px <= b.x + b.w + eh) {
+      if (Math.abs(py - b.y) <= eh) return 'n';
+      if (Math.abs(py - (b.y + b.h)) <= eh) return 's';
+    }
+    if (py >= b.y - eh && py <= b.y + b.h + eh) {
+      if (Math.abs(px - b.x) <= eh) return 'w';
+      if (Math.abs(px - (b.x + b.w)) <= eh) return 'e';
+    }
+    if (px > b.x && px < b.x + b.w && py > b.y && py < b.y + b.h) return 'move';
+    return null;
+  }
+  function cursorForRoiHit(hit) {
+    if (hit === 'move') return 'move';
+    if (hit === 'nw' || hit === 'se') return 'nwse-resize';
+    if (hit === 'ne' || hit === 'sw') return 'nesw-resize';
+    if (hit === 'n' || hit === 's') return 'ns-resize';
+    if (hit === 'w' || hit === 'e') return 'ew-resize';
+    return '';
   }
   function ptToLiveSensor(px, py) {
     const r = state.lastDrawRect;
@@ -2126,12 +2173,25 @@ function drawStudioCanvas() {
     const ny = Math.max(0, Math.min(1, (py - r.y) / Math.max(1, r.h)));
     return [Math.round(nx * SENSOR_W), Math.round(ny * SENSOR_H)];
   }
-  function idleCursorClass(px) {
-    if (isNearWipe(px)) return 'wiping';
-    if (state.activeLayer === 'live_cam' && !state.liveStreamMode && state.roiPreset === 'custom' && state.zoomScale <= 1.02) {
-      return 'drawing';
+  function updateHoverCursor(px, py) {
+    if (isNearWipe(px)) {
+      c.className = 'wiping';
+      c.style.cursor = 'ew-resize';
+      return;
     }
-    return '';
+    const hit = hitTestRoiBox(px, py);
+    if (hit) {
+      c.className = '';
+      c.style.cursor = cursorForRoiHit(hit);
+      return;
+    }
+    if (state.activeLayer === 'live_cam' && !state.liveStreamMode && state.zoomScale <= 1.02) {
+      c.className = 'drawing';
+      c.style.cursor = 'crosshair';
+      return;
+    }
+    c.className = '';
+    c.style.cursor = 'grab';
   }
 
   c.addEventListener('pointerdown', (ev) => {
@@ -2143,24 +2203,39 @@ function drawStudioCanvas() {
     if (isNearWipe(px)) {
       state.draggingWipe = true;
       c.className = 'wiping';
+      c.style.cursor = 'ew-resize';
       return;
     }
 
-    // 2. Custom ROI box drawing on Live Cam (when in Custom Drag Box mode or Shift+drag)
-    if (shouldDrawRoiOnMain(ev)) {
+    // 2. Direct ROI Box Move / Corner-Edge Resize on Live Cam (works at ANY zoom!)
+    const hit = hitTestRoiBox(px, py);
+    if (hit && state.roi) {
+      const sp = ptToLiveSensor(px, py);
+      if (sp) {
+        roiDragMode = hit;
+        roiDragOrigin = { startSp: sp, startRoi: [...state.roi] };
+        c.style.cursor = cursorForRoiHit(hit);
+        return;
+      }
+    }
+
+    // 3. Draw a brand-new ROI box when clicking outside the box at Fit (or Shift+drag)
+    if (state.activeLayer === 'live_cam' && !state.liveStreamMode && (ev.shiftKey || state.zoomScale <= 1.02)) {
       const sp = ptToLiveSensor(px, py);
       if (sp) {
         state.drawingMainRoi = true;
         state.dragStart = sp;
         c.className = 'drawing';
+        c.style.cursor = 'crosshair';
         return;
       }
     }
 
-    // 3. Smooth Pan
+    // 4. Smooth Pan
     state.panning = true;
     state.panStart = { x: ev.clientX, y: ev.clientY, ox: state.panX, oy: state.panY };
     c.className = 'panning';
+    c.style.cursor = 'grabbing';
   });
 
   c.addEventListener('pointermove', (ev) => {
@@ -2169,6 +2244,32 @@ function drawStudioCanvas() {
       const r = state.lastDrawRect;
       state.wipePos = Math.max(0.02, Math.min(0.98, (px - r.x) / Math.max(1, r.w)));
       drawStudioCanvas();
+      return;
+    }
+    if (roiDragMode && roiDragOrigin) {
+      const sp = ptToLiveSensor(px, py);
+      if (sp) {
+        const dxS = sp[0] - roiDragOrigin.startSp[0];
+        const dyS = sp[1] - roiDragOrigin.startSp[1];
+        let [y0, y1, x0, x1] = roiDragOrigin.startRoi;
+        const minSz = 64;
+        if (roiDragMode === 'move') {
+          const w = x1 - x0;
+          const h = y1 - y0;
+          x0 = Math.max(0, Math.min(SENSOR_W - w, x0 + dxS));
+          y0 = Math.max(0, Math.min(SENSOR_H - h, y0 + dyS));
+          x1 = x0 + w;
+          y1 = y0 + h;
+        } else {
+          if (roiDragMode.includes('n')) y0 = Math.max(0, Math.min(y1 - minSz, y0 + dyS));
+          if (roiDragMode.includes('s')) y1 = Math.min(SENSOR_H, Math.max(y0 + minSz, y1 + dyS));
+          if (roiDragMode.includes('w')) x0 = Math.max(0, Math.min(x1 - minSz, x0 + dxS));
+          if (roiDragMode.includes('e')) x1 = Math.min(SENSOR_W, Math.max(x0 + minSz, x1 + dxS));
+        }
+        state.roiPreset = 'custom';
+        state.roi = clampRoi([y0, y1, x0, x1]);
+        updateRoiReadout();
+      }
       return;
     }
     if (state.drawingMainRoi && state.dragStart) {
@@ -2186,7 +2287,7 @@ function drawStudioCanvas() {
       drawStudioCanvas();
       return;
     }
-    c.className = idleCursorClass(px);
+    updateHoverCursor(px, py);
   });
 
   const endPtr = (ev) => {
@@ -2194,11 +2295,14 @@ function drawStudioCanvas() {
     state.panning = false;
     state.drawingMainRoi = false;
     state.dragStart = null;
+    roiDragMode = null;
+    roiDragOrigin = null;
     if (ev && ev.clientX != null) {
-      const [px] = canvasPt(ev);
-      c.className = idleCursorClass(px);
+      const [px, py] = canvasPt(ev);
+      updateHoverCursor(px, py);
     } else {
       c.className = '';
+      c.style.cursor = '';
     }
   };
   c.addEventListener('pointerup', endPtr);
