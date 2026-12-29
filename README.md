@@ -2,6 +2,10 @@
 
 **Turn the built-in 2 MP MIPI-CSI2 camera inside your Snapmaker U1 into a 10-bit RAW, 15-stop HDR, `4×`-vertical super-resolution macro microscope — with `< 12 MB` RAM on the printer (`nice 19`, idle I/O, `24 MB` cgroup) and zero AI hallucination.**
 
+> 📖 **Full Technical Deep-Dive Article (Medium / Substack / HN):** [docs/article/ARTICLE_MEDIUM.md](docs/article/ARTICLE_MEDIUM.md) · **Community Posts:** [docs/article/SOCIAL_POSTS.md](docs/article/SOCIAL_POSTS.md)
+
+![Before vs After: Stock U1 JPEG vs AstroScan 4x-V RAW HDR](docs/article/media/fig1_before_after_banner.jpg)
+
 ![Snapmaker U1 AstroScan Live Studio UI](docs/images/hero_studio_ui.jpg)
 
 ---
