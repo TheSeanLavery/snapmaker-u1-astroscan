@@ -738,6 +738,9 @@ const state = {
   roi: [240, 840, 480, 1440],
   liveImg: null,
   liveImgLoaded: false,
+  liveMjpegActive: false,
+  liveMjpegRaf: null,
+  liveMjpegRetryTimer: null,
   liveStreamMode: null,      // null | 'single' | 'hdr'
   liveStreamCtrl: null,      // AbortController
   liveStreamBitmap: null,    // ImageBitmap of latest decoded RAW/HDR frame
@@ -1218,20 +1221,103 @@ function updateRoiReadout() {
   if (state.activeLayer === 'live_cam') drawStudioCanvas();
 }
 
+function stopLiveMjpegFeed() {
+  state.liveMjpegActive = false;
+  if (state.liveMjpegRaf) {
+    cancelAnimationFrame(state.liveMjpegRaf);
+    state.liveMjpegRaf = null;
+  }
+  if (state.liveMjpegRetryTimer) {
+    clearTimeout(state.liveMjpegRetryTimer);
+    state.liveMjpegRetryTimer = null;
+  }
+  if (state.liveImg && String(state.liveImg.src || '').includes('/live_mjpeg')) {
+    // Freeze the last frame onto an offscreen canvas so Split View & ROI preview keep a clean frame!
+    try {
+      if (state.liveImg.naturalWidth > 0) {
+        const snap = document.createElement('canvas');
+        snap.width = state.liveImg.naturalWidth;
+        snap.height = state.liveImg.naturalHeight;
+        snap.getContext('2d').drawImage(state.liveImg, 0, 0);
+        const frozen = new Image();
+        frozen.src = snap.toDataURL('image/jpeg', 0.90);
+        state.liveImg = frozen;
+      }
+    } catch (_) {}
+  }
+}
+
+function startLiveMjpegLoop() {
+  if (state.liveMjpegRaf) return;
+  let lastMain = 0;
+  let lastMini = 0;
+  const tick = (ts) => {
+    if (!state.liveMjpegActive) {
+      state.liveMjpegRaf = null;
+      return;
+    }
+    if (state.liveImgLoaded && state.liveImg && state.liveImg.naturalWidth > 0 && !state.liveStreamMode && !state.runningDirect) {
+      if (state.activeLayer === 'live_cam' && ts - lastMain >= 33) {
+        drawStudioCanvas();
+        lastMain = ts;
+      }
+      if (ts - lastMini >= 160) {
+        drawRoiMiniCanvas();
+        lastMini = ts;
+      }
+    }
+    state.liveMjpegRaf = requestAnimationFrame(tick);
+  };
+  state.liveMjpegRaf = requestAnimationFrame(tick);
+}
+
 async function refreshLivePreview() {
-  const url = state.transportMode === 'companion'
-    ? `/api/astroscan/live_preview.jpg?t=${Date.now()}`
-    : `${getDirectPrefix()}/stock_jpeg?allow_cached=1&t=${Date.now()}`;
+  if (state.liveStreamMode || state.runningDirect) return;
+
+  if (state.transportMode === 'companion') {
+    const url = `/api/astroscan/live_preview.jpg?t=${Date.now()}`;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      state.liveImg = img;
+      state.liveImgLoaded = true;
+      drawRoiMiniCanvas();
+      if (state.activeLayer === 'live_cam') drawStudioCanvas();
+    };
+    img.onerror = () => drawRoiMiniCanvas();
+    img.src = url;
+    return;
+  }
+
+  // Direct-to-U1 mode: stream continuous 24.5 fps Hardware ISP32 HDR video via /live_mjpeg!
+  stopLiveMjpegFeed();
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     state.liveImg = img;
     state.liveImgLoaded = true;
+    state.liveMjpegActive = true;
     drawRoiMiniCanvas();
     if (state.activeLayer === 'live_cam') drawStudioCanvas();
+    startLiveMjpegLoop();
   };
-  img.onerror = () => drawRoiMiniCanvas();
-  img.src = url;
+  img.onerror = () => {
+    state.liveMjpegActive = false;
+    // Fallback to single snapshot if camera is momentarily restarting, then retry stream
+    const fb = new Image();
+    fb.crossOrigin = 'anonymous';
+    fb.onload = () => {
+      state.liveImg = fb;
+      state.liveImgLoaded = true;
+      drawRoiMiniCanvas();
+      if (state.activeLayer === 'live_cam') drawStudioCanvas();
+    };
+    fb.src = `${getDirectPrefix()}/stock_jpeg?allow_cached=1&t=${Date.now()}`;
+    if (!state.liveStreamMode && !state.runningDirect) {
+      state.liveMjpegRetryTimer = setTimeout(() => refreshLivePreview(), 3000);
+    }
+  };
+  img.src = `${getDirectPrefix()}/live_mjpeg?t=${Date.now()}`;
 }
 
 function drawRoiMiniCanvas() {
@@ -1386,6 +1472,8 @@ async function postU1Stream(endpoint, payload, onRecord) {
 
 // ── Direct-to-U1 Browser WebGPU / FTLC-WASM / On-Printer C Scan Runner ────
 async function launchDirectScan(mode) {
+  stopLiveMjpegFeed();
+  if (state.liveStreamMode) stopLiveRawStream();
   const backend = resolvedBrowserBackend();
   const roi = state.roi ? clampRoi(state.roi) : null;
   const scanId = makeScanId(mode);
@@ -2345,12 +2433,13 @@ function drawStudioCanvas() {
       $('badge-after').textContent = `${modeTag} · ${state.liveStreamFps.toFixed(1)} fps · ${Math.round(state.liveStreamMs)} ms (${beTag})`;
       $('vp-hint').textContent = 'Streaming live 10-bit RAW · Toggle Wipe ON to compare vs ISP Cam · Click Stop when done';
     } else {
+      const ispLbl = state.status?.daemon?.isp_hdr_enabled ? 'ISP32 HDR' : 'Stock ISP';
       $('badge-after').textContent = state.activeLayer === 'live_cam'
-        ? 'LIVE CAMERA · Click & drag to set ROI'
+        ? (state.liveMjpegActive ? `● LIVE 24fps · ${ispLbl}` : 'LIVE CAMERA · Drag box to move ROI')
         : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
       $('vp-hint').textContent = state.activeLayer === 'live_cam'
-        ? 'Click & drag directly on live view to select ROI · Scroll to zoom'
-        : 'Drag to pan · Scroll to zoom · Double-click to Fit';
+        ? 'Drag inside cyan box to move ROI · Drag corners to resize · Pinch to zoom · Two-finger scroll to pan'
+        : 'Pinch to zoom · Two-finger scroll to pan · Double-click to Fit';
     }
   }
 
@@ -3021,6 +3110,7 @@ async function startLiveRawStream(mode = 'single') {
     return;
   }
 
+  stopLiveMjpegFeed();
   await ensureFactoryIQInBrowser();
   const cal = await state.calStore.loadCalibration(false);
   const ctrl = new AbortController();
@@ -3248,6 +3338,7 @@ document.querySelectorAll('#led-presets .btn').forEach((btn) => {
 
 // Hardware 15fps ISP Cam Look Presets
 async function applyIspPreset(preset) {
+  stopLiveMjpegFeed();
   const btn = $('btn-isp-hdr');
   if (btn) {
     btn.disabled = true;
@@ -3281,6 +3372,7 @@ $('btn-isp-hdr')?.addEventListener('click', async () => {
 });
 
 window.addEventListener('beforeunload', () => {
+  stopLiveMjpegFeed();
   if (state.liveStreamCtrl) {
     try { state.liveStreamCtrl.abort(); } catch (_) {}
   }

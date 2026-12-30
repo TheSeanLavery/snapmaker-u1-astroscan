@@ -24,6 +24,7 @@ import array
 import base64
 import ctypes
 import errno
+import fcntl
 import gc
 import json
 import math
@@ -1559,6 +1560,108 @@ def handle_iq_json(conn: socket.socket) -> None:
             os.close(fd)
     except OSError:
         pass
+
+
+def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
+    """Zero-CPU passthrough of the U1 hardware MPP 24.5 fps MJPEG socket with CORS + zero-lag drop."""
+    mjpeg_sock = "/tmp/capture-mipi-mjpeg.sock"
+    if STATE.camera_paused_by_us or STATE.active_job is not None or not os.path.exists(mjpeg_sock):
+        _send_json(
+            conn,
+            503,
+            "Service Unavailable",
+            {"ok": False, "error": "live_mjpeg_unavailable", "active_job": STATE.active_job},
+        )
+        return
+
+    try:
+        fps_cap = float(query.get("fps", "0") or "0")
+    except Exception:
+        fps_cap = 0.0
+    frame_interval = (1.0 / fps_cap) if fps_cap > 0.0 else 0.0
+
+    src = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    src.settimeout(4.0)
+    try:
+        src.connect(mjpeg_sock)
+    except OSError as e:
+        src.close()
+        _send_json(conn, 503, "Service Unavailable", {"ok": False, "error": f"mjpeg_connect_failed: {e}"})
+        return
+
+    try:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
+        conn.settimeout(6.0)
+        hdr = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+            "Cache-Control: no-store, no-cache, must-revalidate\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        conn.sendall(hdr)
+
+        buf = bytearray()
+        last_sent = 0.0
+        last_sent_sz = 1024
+        siocoutq = 0x5411
+
+        while not _SHUTDOWN_EVENT.is_set() and not STATE.camera_paused_by_us:
+            try:
+                chunk = src.recv(65536)
+            except socket.timeout:
+                if STATE.camera_paused_by_us:
+                    break
+                continue
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > 2 * 1024 * 1024:
+                # Guard against malformed stream runaway
+                buf = buf[-262144:]
+
+            while True:
+                start = buf.find(b"\xff\xd8")
+                if start == -1:
+                    if len(buf) > 1:
+                        del buf[:-1]
+                    break
+                end = buf.find(b"\xff\xd9", start + 2)
+                if end == -1:
+                    if start > 0:
+                        del buf[:start]
+                    break
+                frame = bytes(buf[start : end + 2])
+                del buf[: end + 2]
+
+                now = time.monotonic()
+                if frame_interval > 0.0 and (now - last_sent) < frame_interval:
+                    continue
+                # Zero-lag backpressure: skip frame if previous frame is still queued on slow Wi-Fi
+                try:
+                    outq = struct.unpack("I", fcntl.ioctl(conn.fileno(), siocoutq, b"\x00\x00\x00\x00"))[0]
+                    if outq >= last_sent_sz:
+                        if last_sent > 0.0 and (now - last_sent) > 8.0:
+                            return
+                        continue
+                except OSError:
+                    pass
+
+                part_hdr = (
+                    f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n"
+                ).encode("ascii")
+                conn.sendall(part_hdr)
+                conn.sendall(frame)
+                conn.sendall(b"\r\n")
+                last_sent = now
+                last_sent_sz = len(part_hdr) + len(frame) + 2
+    except (BrokenPipeError, ConnectionResetError, OSError, TimeoutError):
+        pass
+    finally:
+        try:
+            src.close()
+        except Exception:
+            pass
 
 
 def handle_stock_jpeg(conn: socket.socket, query: dict) -> None:
@@ -3136,6 +3239,9 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             return
         if method == "GET" and path == "/stock_jpeg":
             handle_stock_jpeg(conn, query)
+            return
+        if method == "GET" and path == "/live_mjpeg":
+            handle_live_mjpeg(conn, query)
             return
         if method in ("GET", "POST") and path == "/led":
             try:
