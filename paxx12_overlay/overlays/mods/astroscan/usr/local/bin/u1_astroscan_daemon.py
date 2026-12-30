@@ -1590,7 +1590,7 @@ def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
         return
 
     try:
-        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
         conn.settimeout(6.0)
         hdr = (
             "HTTP/1.1 200 OK\r\n"
@@ -1603,12 +1603,12 @@ def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
 
         buf = bytearray()
         last_sent = 0.0
-        last_sent_sz = 1024
+        last_sent_sz = 262144
         siocoutq = 0x5411
 
         while not _SHUTDOWN_EVENT.is_set() and not STATE.camera_paused_by_us:
             try:
-                chunk = src.recv(65536)
+                chunk = src.recv(131072)
             except socket.timeout:
                 if STATE.camera_paused_by_us:
                     break
@@ -1617,7 +1617,6 @@ def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
                 break
             buf.extend(chunk)
             if len(buf) > 2 * 1024 * 1024:
-                # Guard against malformed stream runaway
                 buf = buf[-262144:]
 
             while True:
@@ -1637,10 +1636,10 @@ def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
                 now = time.monotonic()
                 if frame_interval > 0.0 and (now - last_sent) < frame_interval:
                     continue
-                # Zero-lag backpressure: skip frame if previous frame is still queued on slow Wi-Fi
+                # Zero-lag backpressure: allow up to 2 frames in TCP flight, drop older frames only if congested
                 try:
                     outq = struct.unpack("I", fcntl.ioctl(conn.fileno(), siocoutq, b"\x00\x00\x00\x00"))[0]
-                    if outq >= last_sent_sz:
+                    if outq >= max(393216, 2 * last_sent_sz):
                         if last_sent > 0.0 and (now - last_sent) > 8.0:
                             return
                         continue

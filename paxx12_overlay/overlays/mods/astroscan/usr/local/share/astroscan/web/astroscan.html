@@ -2435,7 +2435,7 @@ function drawStudioCanvas() {
     } else {
       const ispLbl = state.status?.daemon?.isp_hdr_enabled ? 'ISP32 HDR' : 'Stock ISP';
       $('badge-after').textContent = state.activeLayer === 'live_cam'
-        ? (state.liveMjpegActive ? `● LIVE 24fps · ${ispLbl}` : 'LIVE CAMERA · Drag box to move ROI')
+        ? (state.liveMjpegActive ? `● LIVE · ${ispLbl}` : 'LIVE CAMERA · Drag box to move ROI')
         : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
       $('vp-hint').textContent = state.activeLayer === 'live_cam'
         ? 'Drag inside cyan box to move ROI · Drag corners to resize · Pinch to zoom · Two-finger scroll to pan'
