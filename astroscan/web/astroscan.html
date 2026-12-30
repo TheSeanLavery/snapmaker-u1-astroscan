@@ -741,6 +741,10 @@ const state = {
   liveMjpegActive: false,
   liveMjpegRaf: null,
   liveMjpegRetryTimer: null,
+  liveWebrtcPc: null,
+  liveWebrtcVideo: null,
+  liveWebrtcActive: false,
+  liveVideoFps: 0,
   liveStreamMode: null,      // null | 'single' | 'hdr'
   liveStreamCtrl: null,      // AbortController
   liveStreamBitmap: null,    // ImageBitmap of latest decoded RAW/HDR frame
@@ -1223,6 +1227,8 @@ function updateRoiReadout() {
 
 function stopLiveMjpegFeed() {
   state.liveMjpegActive = false;
+  state.liveWebrtcActive = false;
+  state.liveVideoFps = 0;
   if (state.liveMjpegRaf) {
     cancelAnimationFrame(state.liveMjpegRaf);
     state.liveMjpegRaf = null;
@@ -1231,19 +1237,37 @@ function stopLiveMjpegFeed() {
     clearTimeout(state.liveMjpegRetryTimer);
     state.liveMjpegRetryTimer = null;
   }
-  if (state.liveImg && String(state.liveImg.src || '').includes('/live_mjpeg')) {
-    // Freeze the last frame onto an offscreen canvas so Split View & ROI preview keep a clean frame!
+  // Freeze the last frame from WebRTC <video> or MJPEG <img> so Split View & ROI preview keep a clean frame!
+  const srcEl = (state.liveWebrtcVideo && state.liveWebrtcVideo.videoWidth > 0)
+    ? state.liveWebrtcVideo
+    : ((state.liveImg && String(state.liveImg.src || '').includes('/live_mjpeg') && state.liveImg.naturalWidth > 0) ? state.liveImg : null);
+  if (srcEl) {
     try {
-      if (state.liveImg.naturalWidth > 0) {
+      const sw = srcEl.videoWidth || srcEl.naturalWidth;
+      const sh = srcEl.videoHeight || srcEl.naturalHeight;
+      if (sw > 0 && sh > 0) {
         const snap = document.createElement('canvas');
-        snap.width = state.liveImg.naturalWidth;
-        snap.height = state.liveImg.naturalHeight;
-        snap.getContext('2d').drawImage(state.liveImg, 0, 0);
+        snap.width = sw;
+        snap.height = sh;
+        snap.getContext('2d').drawImage(srcEl, 0, 0);
         const frozen = new Image();
         frozen.src = snap.toDataURL('image/jpeg', 0.90);
         state.liveImg = frozen;
+        state.liveImgLoaded = true;
       }
     } catch (_) {}
+  }
+  if (state.liveWebrtcPc) {
+    try { state.liveWebrtcPc.close(); } catch (_) {}
+    state.liveWebrtcPc = null;
+  }
+  if (state.liveWebrtcVideo) {
+    try {
+      state.liveWebrtcVideo.pause();
+      state.liveWebrtcVideo.srcObject = null;
+      state.liveWebrtcVideo.remove();
+    } catch (_) {}
+    state.liveWebrtcVideo = null;
   }
 }
 
@@ -1252,16 +1276,18 @@ function startLiveMjpegLoop() {
   let lastMain = 0;
   let lastMini = 0;
   const tick = (ts) => {
-    if (!state.liveMjpegActive) {
+    if (!state.liveMjpegActive && !state.liveWebrtcActive) {
       state.liveMjpegRaf = null;
       return;
     }
-    if (state.liveImgLoaded && state.liveImg && state.liveImg.naturalWidth > 0 && !state.liveStreamMode && !state.runningDirect) {
-      if (state.activeLayer === 'live_cam' && ts - lastMain >= 33) {
+    const vidReady = state.liveWebrtcActive && state.liveWebrtcVideo && state.liveWebrtcVideo.videoWidth > 0;
+    const imgReady = state.liveMjpegActive && state.liveImgLoaded && state.liveImg && state.liveImg.naturalWidth > 0;
+    if ((vidReady || imgReady) && !state.liveStreamMode && !state.runningDirect) {
+      if (state.activeLayer === 'live_cam' && ts - lastMain >= 16) {
         drawStudioCanvas();
         lastMain = ts;
       }
-      if (ts - lastMini >= 160) {
+      if (ts - lastMini >= 120) {
         drawRoiMiniCanvas();
         lastMini = ts;
       }
@@ -1269,6 +1295,168 @@ function startLiveMjpegLoop() {
     state.liveMjpegRaf = requestAnimationFrame(tick);
   };
   state.liveMjpegRaf = requestAnimationFrame(tick);
+}
+
+function startMjpegFallback() {
+  if (state.liveStreamMode || state.runningDirect) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    if (state.liveWebrtcActive) return;
+    state.liveImg = img;
+    state.liveImgLoaded = true;
+    state.liveMjpegActive = true;
+    drawRoiMiniCanvas();
+    if (state.activeLayer === 'live_cam') drawStudioCanvas();
+    startLiveMjpegLoop();
+  };
+  img.onerror = () => {
+    state.liveMjpegActive = false;
+    const fb = new Image();
+    fb.crossOrigin = 'anonymous';
+    fb.onload = () => {
+      state.liveImg = fb;
+      state.liveImgLoaded = true;
+      drawRoiMiniCanvas();
+      if (state.activeLayer === 'live_cam') drawStudioCanvas();
+    };
+    fb.src = `${getDirectPrefix()}/stock_jpeg?allow_cached=1&t=${Date.now()}`;
+    if (!state.liveStreamMode && !state.runningDirect) {
+      state.liveMjpegRetryTimer = setTimeout(() => refreshLivePreview(), 3000);
+    }
+  };
+  img.src = `${getDirectPrefix()}/live_mjpeg?t=${Date.now()}`;
+}
+
+async function startLiveWebRtcFeed() {
+  if (typeof RTCPeerConnection === 'undefined') {
+    startMjpegFallback();
+    return;
+  }
+  const webrtcUrl = `${getDirectPrefix()}/webrtc`;
+  const postSig = async (payload) => {
+    const resp = await fetch(webrtcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(`WebRTC HTTP ${resp.status}`);
+    return resp.json();
+  };
+
+  try {
+    const offer = await postSig({
+      type: 'request',
+      iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }],
+      keepAlive: true,
+    });
+    if (!offer || !offer.sdp) throw new Error('Invalid WebRTC offer');
+
+    const pc = new RTCPeerConnection({
+      sdpSemantics: 'unified-plan',
+      iceServers: Array.isArray(offer.iceServers) ? offer.iceServers : [{ urls: ['stun:stun.l.google.com:19302'] }],
+    });
+    state.liveWebrtcPc = pc;
+    const remoteId = offer.id;
+
+    const vid = document.createElement('video');
+    vid.autoplay = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.style.cssText = 'position:fixed;left:-9999px;top:0;width:16px;height:16px;opacity:0.01;pointer-events:none;';
+    document.body.appendChild(vid);
+    state.liveWebrtcVideo = vid;
+
+    let fpsCount = 0;
+    let fpsWinStart = performance.now();
+    let vfcStarted = false;
+    const onVideoFrame = (now) => {
+      if (!state.liveWebrtcActive || state.liveWebrtcVideo !== vid) return;
+      fpsCount += 1;
+      const elapsed = (now - fpsWinStart) / 1000;
+      if (elapsed >= 1.0) {
+        state.liveVideoFps = fpsCount / elapsed;
+        fpsCount = 0;
+        fpsWinStart = now;
+      }
+      if (!state.liveStreamMode && !state.runningDirect && state.activeLayer === 'live_cam') {
+        drawStudioCanvas();
+      }
+      if (typeof vid.requestVideoFrameCallback === 'function') {
+        vid.requestVideoFrameCallback(onVideoFrame);
+      }
+    };
+
+    const activateVideo = () => {
+      if (state.liveWebrtcPc !== pc || vid.videoWidth <= 0) return;
+      state.liveWebrtcActive = true;
+      state.liveMjpegActive = false;
+      state.liveImg = vid;
+      state.liveImgLoaded = true;
+      if (!vfcStarted) {
+        vfcStarted = true;
+        fpsCount = 0;
+        fpsWinStart = performance.now();
+        if (typeof vid.requestVideoFrameCallback === 'function') {
+          vid.requestVideoFrameCallback(onVideoFrame);
+        }
+      }
+      drawRoiMiniCanvas();
+      if (state.activeLayer === 'live_cam') drawStudioCanvas();
+      startLiveMjpegLoop();
+    };
+
+    pc.ondatachannel = (ev) => {
+      if (ev.channel && ev.channel.label === 'keepalive') {
+        ev.channel.onmessage = () => { try { ev.channel.send('pong'); } catch (_) {} };
+      }
+    };
+
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.ontrack = (ev) => {
+      if (ev.streams && ev.streams[0]) {
+        vid.srcObject = ev.streams[0];
+        vid.onloadeddata = activateVideo;
+        vid.onplaying = activateVideo;
+        vid.onresize = activateVideo;
+        vid.play().catch(() => {});
+      }
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && state.liveWebrtcPc === pc) {
+        postSig({ type: 'remote_candidate', id: remoteId, candidates: [ev.candidate] }).catch(() => {});
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (state.liveWebrtcPc !== pc) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        stopLiveMjpegFeed();
+        if (!state.liveStreamMode && !state.runningDirect) {
+          state.liveMjpegRetryTimer = setTimeout(() => refreshLivePreview(), 2500);
+        }
+      }
+    };
+
+    await pc.setRemoteDescription(offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await postSig({
+      type: pc.localDescription.type,
+      id: remoteId,
+      sdp: pc.localDescription.sdp,
+    });
+  } catch (err) {
+    console.warn('[astroscan] WebRTC unavailable, falling back to /live_mjpeg:', err?.message || err);
+    if (state.liveWebrtcPc) {
+      try { state.liveWebrtcPc.close(); } catch (_) {}
+      state.liveWebrtcPc = null;
+    }
+    state.liveWebrtcVideo = null;
+    state.liveWebrtcActive = false;
+    startMjpegFallback();
+  }
 }
 
 async function refreshLivePreview() {
@@ -1289,35 +1477,9 @@ async function refreshLivePreview() {
     return;
   }
 
-  // Direct-to-U1 mode: stream continuous 24.5 fps Hardware ISP32 HDR video via /live_mjpeg!
+  // Direct-to-U1 mode: connect full 24.5 fps Hardware H.264 WebRTC (auto-falls back to /live_mjpeg!)
   stopLiveMjpegFeed();
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    state.liveImg = img;
-    state.liveImgLoaded = true;
-    state.liveMjpegActive = true;
-    drawRoiMiniCanvas();
-    if (state.activeLayer === 'live_cam') drawStudioCanvas();
-    startLiveMjpegLoop();
-  };
-  img.onerror = () => {
-    state.liveMjpegActive = false;
-    // Fallback to single snapshot if camera is momentarily restarting, then retry stream
-    const fb = new Image();
-    fb.crossOrigin = 'anonymous';
-    fb.onload = () => {
-      state.liveImg = fb;
-      state.liveImgLoaded = true;
-      drawRoiMiniCanvas();
-      if (state.activeLayer === 'live_cam') drawStudioCanvas();
-    };
-    fb.src = `${getDirectPrefix()}/stock_jpeg?allow_cached=1&t=${Date.now()}`;
-    if (!state.liveStreamMode && !state.runningDirect) {
-      state.liveMjpegRetryTimer = setTimeout(() => refreshLivePreview(), 3000);
-    }
-  };
-  img.src = `${getDirectPrefix()}/live_mjpeg?t=${Date.now()}`;
+  startLiveWebRtcFeed();
 }
 
 function drawRoiMiniCanvas() {
@@ -2309,8 +2471,8 @@ function drawStudioCanvas() {
   }
 
   const afterImg = getActiveAfterImage();
-  const imgNatW = afterImg ? (afterImg.naturalWidth || afterImg.width || 0) : 0;
-  const imgNatH = afterImg ? (afterImg.naturalHeight || afterImg.height || 0) : 0;
+  const imgNatW = afterImg ? (afterImg.videoWidth || afterImg.naturalWidth || afterImg.width || 0) : 0;
+  const imgNatH = afterImg ? (afterImg.videoHeight || afterImg.naturalHeight || afterImg.height || 0) : 0;
   if (!afterImg || !imgNatW) {
     $('badge-before').style.display = 'none';
     $('badge-after').textContent = state.activeLayer === 'live_cam'
@@ -2434,8 +2596,11 @@ function drawStudioCanvas() {
       $('vp-hint').textContent = 'Streaming live 10-bit RAW · Toggle Wipe ON to compare vs ISP Cam · Click Stop when done';
     } else {
       const ispLbl = state.status?.daemon?.isp_hdr_enabled ? 'ISP32 HDR' : 'Stock ISP';
+      const fpsStr = state.liveWebrtcActive
+        ? (state.liveVideoFps > 1 ? `${state.liveVideoFps.toFixed(1)} fps` : 'WebRTC H.264')
+        : 'MJPEG';
       $('badge-after').textContent = state.activeLayer === 'live_cam'
-        ? (state.liveMjpegActive ? `● LIVE · ${ispLbl}` : 'LIVE CAMERA · Drag box to move ROI')
+        ? ((state.liveWebrtcActive || state.liveMjpegActive) ? `● LIVE ${fpsStr} · ${ispLbl}` : 'LIVE CAMERA · Drag box to move ROI')
         : `LAYER · ${LAYER_LABELS[state.activeLayer] || state.activeLayer}`;
       $('vp-hint').textContent = state.activeLayer === 'live_cam'
         ? 'Drag inside cyan box to move ROI · Drag corners to resize · Pinch to zoom · Two-finger scroll to pan'
@@ -2585,8 +2750,8 @@ function drawStudioCanvas() {
     if (state.pickingWb && state.lastDrawRect) {
       const srcImg = getActiveAfterImage();
       const r = state.lastDrawRect;
-      const sw = srcImg ? (srcImg.naturalWidth || srcImg.width || 0) : 0;
-      const sh = srcImg ? (srcImg.naturalHeight || srcImg.height || 0) : 0;
+      const sw = srcImg ? (srcImg.videoWidth || srcImg.naturalWidth || srcImg.width || 0) : 0;
+      const sh = srcImg ? (srcImg.videoHeight || srcImg.naturalHeight || srcImg.height || 0) : 0;
       if (srcImg && sw > 0 && sh > 0) {
         const nx = Math.max(0, Math.min(1, (px - r.x) / Math.max(1, r.w)));
         const ny = Math.max(0, Math.min(1, (py - r.y) / Math.max(1, r.h)));

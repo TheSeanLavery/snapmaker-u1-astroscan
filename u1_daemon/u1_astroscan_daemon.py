@@ -1562,6 +1562,38 @@ def handle_iq_json(conn: socket.socket) -> None:
         pass
 
 
+def handle_webrtc(conn: socket.socket, body: bytes) -> None:
+    """Zero-CPU WebRTC SDP/ICE signaling proxy to /tmp/capture-mipi-webrtc.sock (24.5 fps H.264)."""
+    webrtc_sock = "/tmp/capture-mipi-webrtc.sock"
+    if STATE.camera_paused_by_us or STATE.active_job is not None or not os.path.exists(webrtc_sock):
+        _send_json(conn, 503, "Service Unavailable", {"ok": False, "error": "webrtc_unavailable"})
+        return
+    try:
+        req_obj = json.loads(body.decode("utf-8"))
+    except Exception as e:
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": f"invalid_json: {e}"})
+        return
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(5.0)
+    try:
+        sock.connect(webrtc_sock)
+        sock.sendall((json.dumps(req_obj) + "\n").encode("utf-8"))
+        resp = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            resp += chunk
+            if b"\n" in resp:
+                break
+        resp_obj = json.loads(resp.decode("utf-8").strip())
+        _send_json(conn, 200, "OK", resp_obj)
+    except Exception as e:
+        _send_json(conn, 502, "Bad Gateway", {"ok": False, "error": f"webrtc_signaling_error: {e}"})
+    finally:
+        sock.close()
+
+
 def handle_live_mjpeg(conn: socket.socket, query: dict) -> None:
     """Zero-CPU passthrough of the U1 hardware MPP 24.5 fps MJPEG socket with CORS + zero-lag drop."""
     mjpeg_sock = "/tmp/capture-mipi-mjpeg.sock"
@@ -3241,6 +3273,9 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             return
         if method == "GET" and path == "/live_mjpeg":
             handle_live_mjpeg(conn, query)
+            return
+        if method == "POST" and path == "/webrtc":
+            handle_webrtc(conn, body)
             return
         if method in ("GET", "POST") and path == "/led":
             try:
