@@ -105,6 +105,19 @@ def _is_isp_hdr_enabled() -> bool:
         return False
 
 
+def _get_isp_preset_name() -> str:
+    if not _is_isp_hdr_enabled():
+        return "stock"
+    try:
+        with open("/userdata/astroscan/isp_preset.txt", "r", encoding="utf-8") as f:
+            name = f.read().strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    return "balanced_hdr"
+
+
 def _resolve_standalone_cli() -> str:
     for cand in (
         "/usr/local/bin/astroscan_u1_arm64",
@@ -1447,6 +1460,7 @@ def handle_health(conn: socket.socket) -> None:
         "wasm_available": wasm_ok,
         "standalone_cli_available": cli_ok,
         "isp_hdr_enabled": _is_isp_hdr_enabled(),
+        "isp_preset": _get_isp_preset_name(),
         "isp_hdr_tuner_available": os.path.isfile(_resolve_isp_tuner()),
         "zero_pc_ready": bool(web_ui_ok),
         "tmp_dir": TMP_DIR,
@@ -3013,8 +3027,28 @@ def handle_stream_live_raw(conn: socket.socket, params: dict) -> None:
         STATE.lock.release()
 
 
+def handle_led(conn: socket.socket, method: str, params: dict) -> None:
+    """Query (`GET /led`) or set (`POST /led` {value: 0.0..1.0}) chamber cavity_led brightness (safe mid-print)."""
+    if method == "GET":
+        mr = moonraker_query(timeout=3.0)
+        _send_json(conn, 200, "OK", {"ok": True, "value": float(mr.get("cavity_led", 1.0))})
+        return
+    try:
+        val = float(params.get("value", 1.0))
+    except Exception:
+        _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_led_value"})
+        return
+    val = max(0.0, min(1.0, val))
+    try:
+        set_cavity_led(val, settle_s=0.05)
+        STATE.saved_led = val
+        _send_json(conn, 200, "OK", {"ok": True, "value": round(val, 3)})
+    except Exception as e:
+        _send_json(conn, 500, "Internal Server Error", {"ok": False, "error": str(e)})
+
+
 def handle_isp_hdr(conn: socket.socket, method: str, params: dict) -> None:
-    """Query (`GET /isp_hdr`) or toggle (`POST /isp_hdr` {enable: bool}) RK3562 ISP32 Hardware Live HDR."""
+    """Query (`GET /isp_hdr`) or apply preset/toggle (`POST /isp_hdr`) for RK3562 ISP32 Hardware Live HDR."""
     tuner = _resolve_isp_tuner()
     if method == "GET":
         _send_json(
@@ -3024,6 +3058,8 @@ def handle_isp_hdr(conn: socket.socket, method: str, params: dict) -> None:
             {
                 "ok": True,
                 "enabled": _is_isp_hdr_enabled(),
+                "preset": _get_isp_preset_name(),
+                "presets": ["balanced_hdr", "crisp_macro", "low_glare", "neutral_lab", "stock"],
                 "tuner_available": os.path.isfile(tuner),
             },
         )
@@ -3037,14 +3073,19 @@ def handle_isp_hdr(conn: socket.socket, method: str, params: dict) -> None:
         return
     STATE.active_job = "isp_hdr_toggle"
     try:
-        enable = _truthy(params.get("enable", True))
-        flag = "--apply" if enable else "--revert"
-        proc = subprocess.run(
-            ["/usr/bin/python3", tuner, flag],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=25,
-        )
+        preset = params.get("preset")
+        if preset is not None:
+            preset = str(preset).strip().lower()
+            if preset not in ("balanced_hdr", "crisp_macro", "low_glare", "neutral_lab", "stock"):
+                _send_json(conn, 400, "Bad Request", {"ok": False, "error": "invalid_preset"})
+                return
+            cmd = ["/usr/bin/python3", tuner, "--preset", preset]
+        else:
+            enable = _truthy(params.get("enable", True))
+            preset = "balanced_hdr" if enable else "stock"
+            cmd = ["/usr/bin/python3", tuner, "--apply" if enable else "--revert"]
+
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr.decode("utf-8", errors="replace")[-300:])
         STATE.last_restore_mono = time.monotonic()
@@ -3055,7 +3096,8 @@ def handle_isp_hdr(conn: socket.socket, method: str, params: dict) -> None:
             {
                 "ok": True,
                 "enabled": _is_isp_hdr_enabled(),
-                "message": "Hardware ISP32 Live HDR enabled (15fps ADRC)" if enable else "Factory ISP profile restored",
+                "preset": _get_isp_preset_name(),
+                "message": f"Hardware ISP preset '{preset}' applied (15fps, 0% CPU)",
             },
         )
     except Exception as e:
@@ -3094,6 +3136,14 @@ def _handle_client(conn: socket.socket, _addr) -> None:
             return
         if method == "GET" and path == "/stock_jpeg":
             handle_stock_jpeg(conn, query)
+            return
+        if method in ("GET", "POST") and path == "/led":
+            try:
+                params = _merge_params(query, body)
+            except ValueError as e:
+                _send_json(conn, 400, "Bad Request", {"ok": False, "error": str(e)})
+                return
+            handle_led(conn, method, params)
             return
         if method in ("GET", "POST") and path == "/isp_hdr":
             try:

@@ -182,6 +182,20 @@
   .roi-stat span:last-child { color:#d8ecff; }
   .roi-presets { display:flex; gap:4px; flex-wrap:wrap; }
 
+  /* Color, Lighting & ISP Controls */
+  .grade-group { display:flex; flex-direction:column; gap:5px; }
+  .grade-row {
+    display:grid; grid-template-columns:68px 1fr 38px; align-items:center; gap:6px;
+    font:600 10px/1.2 ui-monospace,monospace; color:var(--muted);
+  }
+  .grade-row input[type="range"] {
+    width:100%; height:4px; accent-color:var(--accent); cursor:pointer; margin:0;
+  }
+  .grade-row .gv { text-align:right; color:#d8ecff; }
+  .chip-row { display:flex; gap:4px; flex-wrap:wrap; }
+  .chip-row .btn.sm { padding:3px 6px; font-size:9.5px; }
+  .grade-divider { height:1px; background:#1b2a3e; margin:2px 0; }
+
   /* Pipeline Progress */
   .pipe-steps { display:grid; grid-template-columns:repeat(5, 1fr); gap:4px; }
   .pipe-step {
@@ -482,6 +496,96 @@
         <div class="mono" id="lbl-roi-coords" style="font-size:10px;color:var(--muted)">roi: [240, 840, 480, 1440]</div>
       </section>
 
+      <!-- Color, Lighting & Hardware ISP Controls -->
+      <section class="panel-sec" id="sec-color">
+        <div class="sec-hdr">
+          <span>🎨 Color, Lighting &amp; ISP</span>
+          <button class="btn sm" id="btn-grade-reset" title="Reset all color & tone sliders to neutral">Reset</button>
+        </div>
+
+        <!-- Chamber LED Slider (Moonraker cavity_led) -->
+        <div class="grade-group">
+          <div class="grade-row">
+            <span>💡 LED</span>
+            <input type="range" id="sl-led" min="0" max="100" step="1" value="100" />
+            <span class="gv" id="gv-led">100%</span>
+          </div>
+          <div class="chip-row" id="led-presets">
+            <button class="btn sm" data-led="0">Off</button>
+            <button class="btn sm" data-led="35">35%</button>
+            <button class="btn sm" data-led="60">60%</button>
+            <button class="btn sm" data-led="100">100%</button>
+          </div>
+        </div>
+
+        <div class="grade-divider"></div>
+
+        <!-- Hardware 15fps ISP Cam Look (RK3562 ADRC + cproc, 0% CPU) -->
+        <div class="grade-group">
+          <div class="sec-hdr" style="margin-bottom:0">
+            <span style="font-size:9px">⚡ 15fps ISP Cam Look (Fluidd/WebRTC)</span>
+          </div>
+          <div class="chip-row" id="isp-preset-row">
+            <button class="btn sm" data-isp="balanced_hdr">Balanced</button>
+            <button class="btn sm" data-isp="crisp_macro">Crisp</button>
+            <button class="btn sm" data-isp="low_glare">Low-Glare</button>
+            <button class="btn sm" data-isp="neutral_lab">Neutral</button>
+            <button class="btn sm" data-isp="stock">Stock</button>
+          </div>
+        </div>
+
+        <div class="grade-divider"></div>
+
+        <!-- Real-Time GPU Color & Tone Grading (0ms re-capture!) -->
+        <div class="grade-group">
+          <div class="sec-hdr" style="margin-bottom:0">
+            <span style="font-size:9px">🎛 Live Color &amp; Tone (GPU Real-Time)</span>
+            <button class="btn sm" id="btn-wb-pick" title="Click any neutral gray/black gantry metal or white filament to neutralize color cast">💉 Pick Gray</button>
+          </div>
+          <div class="chip-row" id="grade-preset-row">
+            <button class="btn sm" data-gpreset="natural">Natural</button>
+            <button class="btn sm" data-gpreset="crisp">Crisp Macro</button>
+            <button class="btn sm" data-gpreset="dark_boost">Dark Boost</button>
+            <button class="btn sm" data-gpreset="neutral">Neutral Lab</button>
+          </div>
+          <div class="grade-row">
+            <span>Exposure</span>
+            <input type="range" id="sl-exp" min="-1.5" max="1.5" step="0.05" value="0" />
+            <span class="gv" id="gv-exp">0.00</span>
+          </div>
+          <div class="grade-row">
+            <span>Highlights</span>
+            <input type="range" id="sl-hi" min="-100" max="100" step="2" value="0" />
+            <span class="gv" id="gv-hi">0</span>
+          </div>
+          <div class="grade-row">
+            <span>Shadows</span>
+            <input type="range" id="sl-sh" min="-50" max="100" step="2" value="0" />
+            <span class="gv" id="gv-sh">0</span>
+          </div>
+          <div class="grade-row">
+            <span>Contrast</span>
+            <input type="range" id="sl-con" min="0.70" max="1.60" step="0.02" value="1.00" />
+            <span class="gv" id="gv-con">1.00</span>
+          </div>
+          <div class="grade-row">
+            <span>Temp</span>
+            <input type="range" id="sl-temp" min="-50" max="50" step="1" value="0" />
+            <span class="gv" id="gv-temp">0</span>
+          </div>
+          <div class="grade-row">
+            <span>Tint</span>
+            <input type="range" id="sl-tint" min="-50" max="50" step="1" value="0" />
+            <span class="gv" id="gv-tint">0</span>
+          </div>
+          <div class="grade-row">
+            <span>Saturation</span>
+            <input type="range" id="sl-sat" min="0" max="200" step="2" value="100" />
+            <span class="gv" id="gv-sat">100%</span>
+          </div>
+        </div>
+      </section>
+
       <!-- Live Progress Pipeline Bar -->
       <section class="panel-sec">
         <div class="sec-hdr">
@@ -640,6 +744,16 @@ const state = {
   liveStreamFps: 0,
   liveStreamMs: 0,
   liveStreamFrames: 0,
+  pickingWb: false,
+  grade: {
+    exposure: 0.0,
+    highlights: 0,
+    shadows: 0,
+    contrast: 1.0,
+    temp: 0,
+    tint: 0,
+    saturation: 100,
+  },
   activeJobId: null,
   activeJob: null,
   runningDirect: false,
@@ -982,16 +1096,29 @@ function renderStatus(data) {
   }
 
   const ispBtn = $('btn-isp-hdr');
+  const activeIspPreset = String(d.isp_preset || (d.isp_hdr_enabled ? 'balanced_hdr' : 'stock'));
   if (ispBtn) {
     if (!online) {
       ispBtn.textContent = '⚡ ISP HDR: --';
       ispBtn.className = 'pill clickable';
     } else if (d.isp_hdr_enabled) {
-      ispBtn.textContent = '⚡ ISP HDR: ON (15fps)';
+      ispBtn.textContent = `⚡ ISP HDR: ${activeIspPreset.replace(/_/g, ' ').toUpperCase()}`;
       ispBtn.className = 'pill ok clickable';
     } else {
       ispBtn.textContent = 'ISP HDR: OFF (Stock)';
       ispBtn.className = 'pill clickable';
+    }
+  }
+  document.querySelectorAll('#isp-preset-row .btn').forEach((b) => {
+    b.classList.toggle('active', online && b.dataset.isp === activeIspPreset);
+  });
+  if (online && d.cavity_led !== undefined && d.cavity_led !== null) {
+    const sl = $('sl-led');
+    if (sl && document.activeElement !== sl) {
+      const pct = Math.round(Math.max(0, Math.min(1, Number(d.cavity_led))) * 100);
+      sl.value = String(pct);
+      const gv = $('gv-led');
+      if (gv) gv.textContent = `${pct}%`;
     }
   }
 
@@ -1819,6 +1946,169 @@ function renderMetrics(scan) {
   $('m-scan-id').textContent = scan?.scan_id ? `${scan.scan_id} (${scan.mode || ''}${beTag})` : 'No scan loaded';
 }
 
+// ── Real-Time 60fps WebGL2 GPU Color & Tone Grading Engine ────────────────
+const GRADE_DEFAULT = Object.freeze({
+  exposure: 0.0,
+  highlights: 0,
+  shadows: 0,
+  contrast: 1.0,
+  temp: 0,
+  tint: 0,
+  saturation: 100,
+});
+
+const GRADE_PRESETS = {
+  natural: { exposure: 0.0, highlights: -18, shadows: 14, contrast: 1.08, temp: -4, tint: 0, saturation: 96 },
+  crisp: { exposure: -0.10, highlights: -32, shadows: 18, contrast: 1.24, temp: -6, tint: 0, saturation: 92 },
+  dark_boost: { exposure: 0.25, highlights: -40, shadows: 65, contrast: 1.12, temp: -2, tint: 0, saturation: 104 },
+  neutral: { exposure: -0.10, highlights: -24, shadows: 8, contrast: 1.04, temp: -10, tint: 2, saturation: 84 },
+};
+
+function isGradeNeutral(g = state.grade) {
+  return Math.abs(g.exposure) < 1e-3
+    && Math.abs(g.highlights) < 0.5
+    && Math.abs(g.shadows) < 0.5
+    && Math.abs(g.contrast - 1.0) < 1e-3
+    && Math.abs(g.temp) < 0.5
+    && Math.abs(g.tint) < 0.5
+    && Math.abs(g.saturation - 100) < 0.5;
+}
+
+const _glGrader = (() => {
+  let canvas = null;
+  let gl = null;
+  let prog = null;
+  let tex = null;
+  let locs = null;
+  let failed = false;
+
+  function init() {
+    if (gl || failed) return Boolean(gl);
+    try {
+      canvas = document.createElement('canvas');
+      gl = canvas.getContext('webgl2', { premultipliedAlpha: false, preserveDrawingBuffer: true });
+      if (!gl) { failed = true; return false; }
+
+      const vsSrc = `#version 300 es
+        const vec2 P[4] = vec2[4](vec2(-1,-1), vec2(1,-1), vec2(-1,1), vec2(1,1));
+        out vec2 vUv;
+        void main() {
+          vUv = P[gl_VertexID] * 0.5 + 0.5;
+          vUv.y = 1.0 - vUv.y;
+          gl_Position = vec4(P[gl_VertexID], 0.0, 1.0);
+        }`;
+      const fsSrc = `#version 300 es
+        precision highp float;
+        uniform sampler2D uTex;
+        uniform float uExp, uHi, uSh, uCon, uTemp, uTint, uSat;
+        in vec2 vUv;
+        out vec4 outCol;
+        void main() {
+          vec4 src = texture(uTex, vUv);
+          // Linearize sRGB
+          vec3 c = pow(max(src.rgb, vec3(0.0)), vec3(2.2));
+          // Exposure (EV)
+          c *= exp2(uExp);
+          // Temperature (Warm/Cool) + Tint (Green/Magenta) WB gains (luma-balanced)
+          vec3 wb = vec3(
+            exp2(uTemp * 0.011 + uTint * 0.005),
+            exp2(-uTint * 0.008),
+            exp2(-uTemp * 0.011 + uTint * 0.005)
+          );
+          float wbLuma = dot(wb, vec3(0.2126, 0.7152, 0.0722));
+          c *= wb / max(wbLuma, 1e-4);
+
+          // Perceptual domain for smooth Highlights recovery, Shadows lift & Filmic Contrast
+          vec3 p = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+          float lum = dot(p, vec3(0.2126, 0.7152, 0.0722));
+          float lumClamped = clamp(lum, 0.0, 1.0);
+
+          // Smooth Shadows lift (preserves deep 0 black, lifts dark PEI & dark filaments)
+          float shW = (1.0 - lumClamped) * (1.0 - lumClamped) * smoothstep(0.0, 0.08, lumClamped);
+          float shDelta = (uSh / 100.0) * 0.55 * shW;
+
+          // Smooth Highlights recovery / roll-off (targets upper luma cleanly)
+          float hiW = lumClamped * lumClamped * smoothstep(0.35, 1.0, lumClamped);
+          float hiDelta = (uHi / 100.0) * 0.42 * hiW;
+
+          float newLum = max(0.0, lum + shDelta + hiDelta);
+          float lumScale = (lum > 1e-4) ? (newLum / lum) : 1.0;
+          p = clamp(p * lumScale, 0.0, 1.25);
+
+          // Soft highlight shoulder compression if > 0.92
+          p = p / (1.0 + max(p - 0.92, vec3(0.0)) * 0.65);
+
+          // Filmic Contrast around mid-gray 0.46
+          p = clamp((p - 0.46) * uCon + 0.46, 0.0, 1.0);
+
+          // Rec.709 Saturation
+          float l2 = dot(p, vec3(0.2126, 0.7152, 0.0722));
+          p = clamp(mix(vec3(l2), p, uSat / 100.0), 0.0, 1.0);
+
+          outCol = vec4(p, src.a);
+        }`;
+
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+        return sh;
+      };
+      prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      locs = {
+        uExp: gl.getUniformLocation(prog, 'uExp'),
+        uHi: gl.getUniformLocation(prog, 'uHi'),
+        uSh: gl.getUniformLocation(prog, 'uSh'),
+        uCon: gl.getUniformLocation(prog, 'uCon'),
+        uTemp: gl.getUniformLocation(prog, 'uTemp'),
+        uTint: gl.getUniformLocation(prog, 'uTint'),
+        uSat: gl.getUniformLocation(prog, 'uSat'),
+      };
+      return true;
+    } catch (_) {
+      failed = true;
+      return false;
+    }
+  }
+
+  return {
+    apply(img, w, h, g) {
+      if (isGradeNeutral(g) || !init()) return img;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      gl.viewport(0, 0, w, h);
+      gl.useProgram(prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.uniform1f(locs.uExp, g.exposure);
+      gl.uniform1f(locs.uHi, g.highlights);
+      gl.uniform1f(locs.uSh, g.shadows);
+      gl.uniform1f(locs.uCon, g.contrast);
+      gl.uniform1f(locs.uTemp, g.temp);
+      gl.uniform1f(locs.uTint, g.tint);
+      gl.uniform1f(locs.uSat, g.saturation);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return canvas;
+    },
+  };
+})();
+
 // ── Main Interactive Studio Canvas (Before/After Split + Smooth Mac Zoom & Pan) ──
 function clampViewportPan() {
   const wrap = $('viewport-wrap');
@@ -1979,6 +2269,10 @@ function drawStudioCanvas() {
   const beforeInfo = getActiveBeforeImage();
   const isLiveStreamActive = state.activeLayer === 'live_cam' && Boolean(state.liveStreamMode && state.liveStreamBitmap);
   const showWipe = (state.activeLayer !== 'live_cam' || isLiveStreamActive) && state.wipeEnabled && beforeInfo && beforeInfo.img;
+  const skipGradeLayers = new Set(['spectral_log_br', 'wisp_sigma_map']);
+  const gradedAfter = skipGradeLayers.has(state.activeLayer)
+    ? afterImg
+    : _glGrader.apply(afterImg, imgNatW, imgNatH, state.grade);
 
   if (showWipe) {
     const splitX = dx + dw * state.wipePos;
@@ -2005,7 +2299,7 @@ function drawStudioCanvas() {
     ctx.beginPath();
     ctx.rect(splitX, dy, Math.max(0, dx + dw - splitX), dh);
     ctx.clip();
-    ctx.drawImage(afterImg, dx, dy, dw, dh);
+    ctx.drawImage(gradedAfter, dx, dy, dw, dh);
     ctx.restore();
 
     ctx.strokeStyle = '#38e8ff';
@@ -2043,7 +2337,7 @@ function drawStudioCanvas() {
     }
     $('vp-hint').textContent = 'Drag cyan slider to wipe Before/After · Drag image to pan · Scroll to zoom · Double-click to Fit';
   } else {
-    ctx.drawImage(afterImg, dx, dy, dw, dh);
+    ctx.drawImage(gradedAfter, dx, dy, dw, dh);
     $('badge-before').style.display = 'none';
     if (isLiveStreamActive) {
       const modeTag = state.liveStreamMode === 'hdr' ? '🌈 LIVE 15-STOP RAW HDR' : '🔴 LIVE 10-BIT RAW';
@@ -2197,6 +2491,48 @@ function drawStudioCanvas() {
   c.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
     const [px, py] = canvasPt(ev);
+
+    // 0. Neutral Gray White-Balance Eyedropper mode!
+    if (state.pickingWb && state.lastDrawRect) {
+      const srcImg = getActiveAfterImage();
+      const r = state.lastDrawRect;
+      const sw = srcImg ? (srcImg.naturalWidth || srcImg.width || 0) : 0;
+      const sh = srcImg ? (srcImg.naturalHeight || srcImg.height || 0) : 0;
+      if (srcImg && sw > 0 && sh > 0) {
+        const nx = Math.max(0, Math.min(1, (px - r.x) / Math.max(1, r.w)));
+        const ny = Math.max(0, Math.min(1, (py - r.y) / Math.max(1, r.h)));
+        const sx = Math.max(4, Math.min(sw - 5, Math.round(nx * sw)));
+        const sy = Math.max(4, Math.min(sh - 5, Math.round(ny * sh)));
+        const tmpC = document.createElement('canvas');
+        tmpC.width = 9; tmpC.height = 9;
+        const tctx = tmpC.getContext('2d');
+        tctx.drawImage(srcImg, sx - 4, sy - 4, 9, 9, 0, 0, 9, 9);
+        const data = tctx.getImageData(0, 0, 9, 9).data;
+        let mr = 0, mg = 0, mb = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          mr += Math.pow(data[i] / 255, 2.2);
+          mg += Math.pow(data[i + 1] / 255, 2.2);
+          mb += Math.pow(data[i + 2] / 255, 2.2);
+        }
+        mr = Math.max(1e-4, mr / 81);
+        mg = Math.max(1e-4, mg / 81);
+        mb = Math.max(1e-4, mb / 81);
+        // Solve Temp & Tint so R = G = B in linear light:
+        // R/B = exp2(2 * 0.011 * temp) -> temp = log2(mb / mr) / 0.022
+        // G/sqrt(R*B) = exp2(-0.013 * tint) -> tint = log2(mg / sqrt(mr*mb)) / 0.013
+        const newTemp = Math.max(-50, Math.min(50, Math.round(Math.log2(mb / mr) / 0.022)));
+        const newTint = Math.max(-50, Math.min(50, Math.round(Math.log2(mg / Math.sqrt(mr * mb)) / 0.013)));
+        state.grade.temp = newTemp;
+        state.grade.tint = newTint;
+        syncGradeUiAndSave();
+        renderPipeline(4, 100, `Neutral Gray WB locked (Temp ${newTemp >= 0 ? '+' : ''}${newTemp}, Tint ${newTint >= 0 ? '+' : ''}${newTint})`, false, true);
+      }
+      state.pickingWb = false;
+      $('btn-wb-pick')?.classList.remove('active');
+      updateHoverCursor(px, py);
+      return;
+    }
+
     c.setPointerCapture(ev.pointerId);
 
     // 1. Always prioritize grabbing the Split comparison handle first!
@@ -2802,28 +3138,146 @@ async function startLiveRawStream(mode = 'single') {
 $('btn-live-raw')?.addEventListener('click', () => startLiveRawStream('single'));
 $('btn-live-hdr')?.addEventListener('click', () => startLiveRawStream('hdr'));
 
-$('btn-isp-hdr')?.addEventListener('click', async () => {
-  const cur = Boolean(state.status?.daemon?.isp_hdr_enabled);
-  const target = !cur;
+// ── Color Grading, Chamber LED & ISP Preset Event Wiring ──────────────────
+function syncGradeUiAndSave() {
+  const g = state.grade;
+  const setS = (id, val, fmt) => {
+    const el = $(id);
+    if (el) el.value = String(val);
+    const lbl = $(id.replace('sl-', 'gv-'));
+    if (lbl) lbl.textContent = fmt;
+  };
+  setS('sl-exp', g.exposure, `${g.exposure >= 0 ? '+' : ''}${g.exposure.toFixed(2)}`);
+  setS('sl-hi', g.highlights, `${g.highlights > 0 ? '+' : ''}${Math.round(g.highlights)}`);
+  setS('sl-sh', g.shadows, `${g.shadows > 0 ? '+' : ''}${Math.round(g.shadows)}`);
+  setS('sl-con', g.contrast, g.contrast.toFixed(2));
+  setS('sl-temp', g.temp, `${g.temp > 0 ? '+' : ''}${Math.round(g.temp)}`);
+  setS('sl-tint', g.tint, `${g.tint > 0 ? '+' : ''}${Math.round(g.tint)}`);
+  setS('sl-sat', g.saturation, `${Math.round(g.saturation)}%`);
+  try { localStorage.setItem('astroscan_color_grade_v1', JSON.stringify(g)); } catch (_) {}
+  drawStudioCanvas();
+}
+
+(function loadSavedGrade() {
+  try {
+    const raw = localStorage.getItem('astroscan_color_grade_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        state.grade = { ...GRADE_DEFAULT, ...parsed };
+      }
+    }
+  } catch (_) {}
+  syncGradeUiAndSave();
+})();
+
+[
+  ['sl-exp', 'exposure', Number],
+  ['sl-hi', 'highlights', Number],
+  ['sl-sh', 'shadows', Number],
+  ['sl-con', 'contrast', Number],
+  ['sl-temp', 'temp', Number],
+  ['sl-tint', 'tint', Number],
+  ['sl-sat', 'saturation', Number],
+].forEach(([id, key, conv]) => {
+  $(id)?.addEventListener('input', (ev) => {
+    state.grade[key] = conv(ev.target.value);
+    document.querySelectorAll('#grade-preset-row .btn').forEach((b) => b.classList.remove('active'));
+    syncGradeUiAndSave();
+  });
+});
+
+document.querySelectorAll('#grade-preset-row .btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const p = GRADE_PRESETS[btn.dataset.gpreset];
+    if (!p) return;
+    state.grade = { ...GRADE_DEFAULT, ...p };
+    document.querySelectorAll('#grade-preset-row .btn').forEach((b) => b.classList.toggle('active', b === btn));
+    syncGradeUiAndSave();
+  });
+});
+
+$('btn-grade-reset')?.addEventListener('click', () => {
+  state.grade = { ...GRADE_DEFAULT };
+  state.pickingWb = false;
+  $('btn-wb-pick')?.classList.remove('active');
+  document.querySelectorAll('#grade-preset-row .btn').forEach((b) => b.classList.remove('active'));
+  syncGradeUiAndSave();
+});
+
+$('btn-wb-pick')?.addEventListener('click', () => {
+  state.pickingWb = !state.pickingWb;
+  $('btn-wb-pick').classList.toggle('active', state.pickingWb);
+  if (state.pickingWb) {
+    $('studio-canvas').style.cursor = 'crosshair';
+    renderPipeline(0, 0, 'Click any neutral gray/black gantry metal or white print spot to balance white balance.');
+  }
+});
+
+// Live Chamber LED Control (Moonraker cavity_led, debounced)
+let _ledTimer = null;
+async function sendLedValue(pct) {
+  const val = Math.max(0, Math.min(1, Number(pct) / 100));
+  const sl = $('sl-led');
+  if (sl) sl.value = String(Math.round(val * 100));
+  const gv = $('gv-led');
+  if (gv) gv.textContent = `${Math.round(val * 100)}%`;
+  try {
+    const resp = await fetch(`${getDirectPrefix()}/led`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: val }),
+    });
+    if (resp.ok) {
+      setTimeout(() => { if (!state.liveStreamMode) refreshLivePreview(); }, 450);
+    }
+  } catch (_) {}
+}
+
+$('sl-led')?.addEventListener('input', (ev) => {
+  const pct = Number(ev.target.value);
+  const gv = $('gv-led');
+  if (gv) gv.textContent = `${Math.round(pct)}%`;
+  if (_ledTimer) clearTimeout(_ledTimer);
+  _ledTimer = setTimeout(() => sendLedValue(pct), 140);
+});
+
+document.querySelectorAll('#led-presets .btn').forEach((btn) => {
+  btn.addEventListener('click', () => sendLedValue(Number(btn.dataset.led)));
+});
+
+// Hardware 15fps ISP Cam Look Presets
+async function applyIspPreset(preset) {
   const btn = $('btn-isp-hdr');
-  btn.disabled = true;
-  btn.textContent = target ? '⚡ Enabling ISP HDR…' : 'Reverting Stock ISP…';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `⚡ Applying ${preset.replace(/_/g, ' ')}…`;
+  }
   try {
     const resp = await fetch(`${getDirectPrefix()}/isp_hdr`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable: target }),
+      body: JSON.stringify({ preset }),
     });
     const j = await resp.json();
     if (!resp.ok || !j.ok) throw new Error(j.error || `HTTP ${resp.status}`);
-    renderPipeline(4, 100, j.message || 'ISP HDR updated!', false, true);
-    setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2500);
+    renderPipeline(4, 100, j.message || `ISP preset ${preset} applied!`, false, true);
+    setTimeout(() => { pollStatus(); refreshLivePreview(); }, 2600);
   } catch (e) {
-    renderPipeline(0, 0, `ISP HDR toggle failed: ${e.message}`, true);
+    renderPipeline(0, 0, `ISP preset failed: ${e.message}`, true);
     pollStatus();
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+document.querySelectorAll('#isp-preset-row .btn').forEach((btn) => {
+  btn.addEventListener('click', () => applyIspPreset(btn.dataset.isp));
+});
+
+$('btn-isp-hdr')?.addEventListener('click', async () => {
+  const cur = Boolean(state.status?.daemon?.isp_hdr_enabled);
+  await applyIspPreset(cur ? 'stock' : 'balanced_hdr');
 });
 
 window.addEventListener('beforeunload', () => {
