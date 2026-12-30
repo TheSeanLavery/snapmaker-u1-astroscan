@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # Sensor & RAW format constants (Snapmaker U1 RK3562 + GC2053 via rkcif /dev/video0)
 RAW_W = 1920

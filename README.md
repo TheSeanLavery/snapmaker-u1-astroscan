@@ -1,18 +1,36 @@
-# Snapmaker U1 AstroScan (`v2.0.0` — 100% Zero-PC!)
+# Snapmaker U1 AstroScan (`v2.1.0` — 100% Zero-PC + 24 fps Hardware Live HDR!)
 
-**Turn the built-in 2 MP MIPI-CSI2 camera inside your Snapmaker U1 into a 10-bit RAW, 15-stop HDR, `4×`-vertical super-resolution macro microscope — served straight from the printer (`http://<U1_IP>/astroscan/`) with Browser WebGPU Compute, automatic FTLC-WASM fallback, and 100% On-Printer Standalone Native ARM64 C (`< 12 MB` idle RSS, `nice 19`, idle I/O, zero PC required!).**
+**Turn the built-in 2 MP MIPI-CSI2 camera inside your Snapmaker U1 into a 10-bit RAW, 15-stop HDR, `4×`-vertical super-resolution macro microscope — PLUS unlock `24 fps` zero-clipping hardware ISP32 Live HDR in Fluidd/Mainsail/WebRTC at `0%` extra CPU — served straight from the printer (`http://<U1_IP>/astroscan/`) with Browser WebGPU Compute, automatic FTLC-WASM fallback, and 100% On-Printer Standalone Native ARM64 C (`< 12 MB` idle RSS, `nice 19`, idle I/O, zero PC required!).**
 
-> 📖 **Full Technical Deep-Dive Article (Medium / Substack / HN):** [docs/article/ARTICLE_MEDIUM.md](docs/article/ARTICLE_MEDIUM.md) · **Community Posts:** [docs/article/SOCIAL_POSTS.md](docs/article/SOCIAL_POSTS.md)
+> 📖 **Technical Deep-Dive Articles (Medium / Substack / HN):**
+> - **Part 1 (Sensor Physics, 9-Method Benchmark & Blooming Guard):** [docs/article/ARTICLE_MEDIUM.md](docs/article/ARTICLE_MEDIUM.md) · [Social Posts](docs/article/SOCIAL_POSTS.md)
+> - **Part 2 (Zero-PC WebGPU/FTLC-WASM/ARM64 C + 24 fps Hardware Live HDR):** [docs/article/ARTICLE_PART2_ZERO_PC_LIVE_HDR.md](docs/article/ARTICLE_PART2_ZERO_PC_LIVE_HDR.md) · [Social Posts](docs/article/SOCIAL_POSTS_PART2.md)
 
-![Zero-PC Browser WebGPU AstroScan Studio Served Directly From Snapmaker U1](docs/images/v2_zero_pc_webgpu_studio.jpg)
+![Snapmaker U1 Real-Time Hardware ISP32 Live HDR: Before vs After](docs/article/media/fig6_live_isp_before_after.jpg)
 
-![Before vs After: Stock U1 JPEG vs AstroScan 4x-V RAW HDR](docs/article/media/fig1_before_after_banner.jpg)
+![Intense Macro Zoom Comparison Across 4 Zones Inside the Snapmaker U1](docs/article/media/fig9_intense_macro_zooms.jpg)
+
+![Zero-PC Studio UI with Live Color, Chamber LED, ISP Presets, and 8-Handle Crop Box](docs/article/media/fig8_live_color_studio.jpg)
 
 ---
 
-## What's New in `v2.0.0`: True Zero-PC / Cross-Platform Compute (FTLC + WebGPU + WASM + On-Printer C)
+## What's New in `v2.1.0`: Zero-PC 3-Backend Compute + 24 fps Hardware Live HDR + Live Color Suite
 
-**No Mac, no Python, no PyTorch, and no companion app required.** Install one **`264 KB`** `paxx12` addon or `.b3` plugin on your Snapmaker U1, then open **`http://<YOUR_U1_IP>/astroscan/`** (or `http://<YOUR_U1_IP>:8290/`) from **any** Windows, macOS, Linux, iOS, or Android browser:
+**No Mac, no Python, no PyTorch, and no companion app required.** Install one **`277 KB`** `paxx12` addon or `.b3` plugin on your Snapmaker U1, then open **`http://<YOUR_U1_IP>/astroscan/`** (or `http://<YOUR_U1_IP>:8290/`) from **any** Windows, macOS, Linux, iOS, or Android browser:
+
+### 1. Real-Time `24 fps` Hardware ISP32 Live HDR (`0%` Extra CPU — Upgrades Fluidd, Mainsail & WebRTC!)
+- Enables Rockchip RK3562's hidden hardware Dynamic Range Compression (**`adrc_calib_v12_lite`**), aggressive ETTR highlight protection (**`OverExpCtrl`**), a custom **49-point filmic shadow-toe + highlight-shoulder `agamma_calib_v11` LUT**, and clip-safe hardware **`cproc`** via [paxx12_overlay/tune_isp_hdr.py](paxx12_overlay/tune_isp_hdr.py).
+- **Closed-loop measured on live U1 at `100%` LED:** analog gain drops **`9.7×`** (`679` / `10.6×` ISO → **`70` / `1.09×` near-base ISO** at **`~24 fps`**), cutting highlight clipping **`26×`** on bright prints (`51.8%` → **`1.99%`**) and **`35×`** full-frame (`3.19%` → **`0.09%`**) with rich dark Textured PEI shadows (`median 59.0`).
+- **5 1-Click Hardware ISP Presets** right in the Studio UI (`Balanced`, `Crisp`, `Low-Glare`, `Neutral`, `Stock` — always keeps an untouched `.stock_bak` backup!).
+
+### 2. Continuous Live 10-Bit RAW & 15-Stop HDR Video + 60 fps WebGL2 Color Grading + Chamber LED Dimmer
+- **`Live 10-bit RAW` (`30 ms` WebGPU)** & **`Live 15-Stop Dual-Exposure HDR` (`39 ms` WebGPU)** zero-disk live streams (`GET /stream/live_raw`, safe mid-print, zero Z movement, auto-restores stock cam on Stop or tab close).
+- **Live `Chamber LED` Slider (`0%–100%`, `POST /led`)** to physically cut glare on glossy filaments.
+- **60 fps WebGL2 Color & Tone Panel** (Exposure, Highlights, Shadows, Contrast, Temp, Tint, Saturation, presets, and **1-Click `Pick Gray` WB Eyedropper**) + smooth macOS trackpad pinch/pan and an **8-handle draggable/resizable ROI crop box**.
+
+### 3. Three Automatic Zero-PC Compute Backends (`WebGPU` | `FTLC-WASM` | `On-Printer ARM64 C`)
+
+![Zero-PC AstroScan v2 Across 3 Automatic Backends](docs/article/media/fig7_zero_pc_3backends.jpg)
 
 | Compute Backend | Where It Runs | Live HDR (`1920×1080`) | Studio `4×`-V (`320×320` → `1280×1280` + Spectral + Wisp σ-Map) | Peak Printer RAM | Best For |
 |---|---|---:|---:|---:|---|
@@ -94,7 +112,7 @@ cp u1_daemon/libba10_accum_aarch64.so /path/to/SnapmakerU1-Extended-Firmware/ove
 Includes `/etc/init.d/S99astroscan` (`fake-service` + `limits_enter astroscan 24M` + `nice -n 19` + `ionice -c 3`), Nginx `/astroscan/` reverse proxy, `extended2.cfg` snippet, and optional Klipper `astroscan.cfg` macros.
 
 ### Option 3: Bespok3d (`.b3`) Declarative Plugin (Stock Firmware Safe)
-Grab **`bespok3d_b3/dist/astroscan-u1-2.0.0.b3`** (`264 KB`, includes daemon + FTLC ARM64 C + FTLC-WASM + WebGPU Studio UI, SHA-256 checksummed, zero live `pip`, zero reflashing) — or rebuild it anytime with:
+Grab **`bespok3d_b3/dist/astroscan-u1-2.1.0.b3`** (`~280 KB`, includes daemon + FTLC ARM64 C + FTLC-WASM + WebGPU Studio UI + ISP32 Hardware Live HDR tuner, SHA-256 checksummed, zero live `pip`, zero reflashing) — or rebuild it anytime with:
 ```bash
 python3 bespok3d_b3/build_b3.py
 ```

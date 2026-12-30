@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "astroscan-u1",
   "title": "U1 AstroScan Zero-PC 10-bit RAW Studio (WebGPU + FTLC-WASM + On-Printer C)",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Zero-PC (<12 MB idle RSS, nice 19, idle I/O) on-printer 10-bit linear RAW Bayer (BA10) capture agent, browser WebGPU/FTLC-WASM compute UI, and standalone FTLC ARM64 C super-resolution/HDR/spectral/wisp engine for Snapmaker U1.",
   "publisher": "TheSeanLavery",
   "kind": "plugin",
@@ -60,6 +60,12 @@
       "filename": "astroscan_u1_arm64",
       "mode": "0755",
       "arch": "aarch64"
+    },
+    {
+      "source": "files/astroscan_tune_isp_hdr.py",
+      "target_class": "companion_service_dir",
+      "filename": "astroscan_tune_isp_hdr.py",
+      "mode": "0755"
     },
     {
       "source": "files/libba10_accum_aarch64.so",

@@ -39,7 +39,7 @@ class TestAstroScanStandalone(unittest.TestCase):
     def test_b3_builder_passes(self) -> None:
         r = subprocess.run([sys.executable, str(REPO / "bespok3d_b3" / "build_b3.py")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        b3 = REPO / "bespok3d_b3" / "dist" / "astroscan-u1-2.0.0.b3"
+        b3 = REPO / "bespok3d_b3" / "dist" / "astroscan-u1-2.1.0.b3"
         self.assertTrue(b3.is_file())
         self.assertLess(b3.stat().st_size, 500 * 1024)
 
@@ -98,7 +98,7 @@ class TestAstroScanStandalone(unittest.TestCase):
 
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
                 h = json.loads(r.read().decode("utf-8"))
-                self.assertEqual(h["version"], "2.0.0")
+                self.assertEqual(h["version"], "2.1.0")
                 self.assertTrue(h["web_ui_available"])
                 self.assertTrue(h["wasm_available"])
                 self.assertTrue(h["zero_pc_ready"])

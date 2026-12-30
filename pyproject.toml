@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snapmaker-u1-astroscan"
-version = "2.0.0"
+version = "2.1.0"
 description = "Zero-PC 10-bit RAW Multi-Level Z-Stepped 4x-Vertical Super-Resolution & HDR Studio for Snapmaker U1 (WebGPU + FTLC-WASM + On-Printer ARM64 C)"
 readme = "README.md"
 license = {text = "MIT"}

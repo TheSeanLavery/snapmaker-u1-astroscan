@@ -58,13 +58,16 @@ def build_and_validate() -> pathlib.Path:
             rel = p.relative_to(PLUGIN_DIR).as_posix()
             members[rel] = p.read_bytes()
 
-    # Stage shared daemon payload + FTLC ARM64 CLI + Zero-PC WebGPU/WASM UI into files/
+    # Stage shared daemon payload + FTLC ARM64 CLI + ISP HDR tuner + Zero-PC WebGPU/WASM UI into files/
     members["files/u1_astroscan_daemon.py"] = daemon_py.read_bytes()
     if accel_so.is_file():
         members["files/libba10_accum_aarch64.so"] = accel_so.read_bytes()
     cli_bin = DAEMON_DIR / "astroscan_u1_arm64"
     if cli_bin.is_file():
         members["files/astroscan_u1_arm64"] = cli_bin.read_bytes()
+    isp_tuner = HERE.parent / "paxx12_overlay" / "tune_isp_hdr.py"
+    if isp_tuner.is_file():
+        members["files/astroscan_tune_isp_hdr.py"] = isp_tuner.read_bytes()
     for wf in WEB_FILES:
         wp = WEB_DIR / wf
         if not wp.is_file():
