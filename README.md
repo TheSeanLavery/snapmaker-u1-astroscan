@@ -23,8 +23,9 @@
 - **Closed-loop measured on live U1 at `100%` LED:** analog gain drops **`9.7×`** (`679` / `10.6×` ISO → **`70` / `1.09×` near-base ISO** at **`~24 fps`**), cutting highlight clipping **`26×`** on bright prints (`51.8%` → **`1.99%`**) and **`35×`** full-frame (`3.19%` → **`0.09%`**) with rich dark Textured PEI shadows (`median 59.0`).
 - **5 1-Click Hardware ISP Presets** right in the Studio UI (`Balanced`, `Crisp`, `Low-Glare`, `Neutral`, `Stock` — always keeps an untouched `.stock_bak` backup!).
 
-### 2. Continuous Live 10-Bit RAW & 15-Stop HDR Video + 60 fps WebGL2 Color Grading + Chamber LED Dimmer
-- **`Live 10-bit RAW` (`30 ms` WebGPU)** & **`Live 15-Stop Dual-Exposure HDR` (`39 ms` WebGPU)** zero-disk live streams (`GET /stream/live_raw`, safe mid-print, zero Z movement, auto-restores stock cam on Stop or tab close).
+### 2. Live Hardware H.264 WebRTC + Live 10-Bit RAW/HDR Video + 60 fps WebGL2 Color Grading + Chamber LED Dimmer
+- **Live Hardware H.264 WebRTC right inside AstroScan (`POST /webrtc`, auto-falls back to `/live_mjpeg`):** Streams `18–24.5 fps` calibrated Hardware ISP32 HDR video directly onto the WebGL2-graded canvas. Measured live on RK3562 while streaming: **`13.8%` total chip busy (`86.2%` idle, `46.1 °C`)**, with the entire video + ISP32 HDR + AstroScan stack using just **`~3.6%` of the 4-core chip**.
+- **`Live 10-bit RAW` (`30 ms` WebGPU)** & **`Live 15-Stop Dual-Exposure HDR` (`39 ms` WebGPU)** zero-disk live streams (`GET /stream/live_raw`, safe mid-print, zero Z movement, auto-restores WebRTC on Stop or tab close).
 - **Live `Chamber LED` Slider (`0%–100%`, `POST /led`)** to physically cut glare on glossy filaments.
 - **60 fps WebGL2 Color & Tone Panel** (Exposure, Highlights, Shadows, Contrast, Temp, Tint, Saturation, presets, and **1-Click `Pick Gray` WB Eyedropper**) + smooth macOS trackpad pinch/pan and an **8-handle draggable/resizable ROI crop box**.
 

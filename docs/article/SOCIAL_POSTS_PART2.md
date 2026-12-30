@@ -19,7 +19,7 @@ We just shipped v2.1.0 to fix that completely (plus a surprise discovery inside 
    - **FTLC-compiled WebAssembly (`astroscan_core.wasm`, 140 KB):** Compiled from pure C23 with FTLC 0.5.5 (no Emscripten). Automatically runs on plain LAN HTTP without browser flags (1080p HDR in 2.39 s, 4x-V Studio in 4.98 s).
    - **Standalone On-Printer ARM64 C (`astroscan_u1_arm64`, 184 KB):** Same C23 core compiled with FTLC for Cortex-A53. Runs 1080p HDR in 5.38 s (6.88 MB RAM) and 12-level 4x-V Studio in 27.9 s (15.68 MB peak RAM inside a 32 MB cgroup) so it works even from a phone.
 
-2. **24 fps Hardware Live HDR at 0% extra CPU:** Inspecting `/etc/iqfiles/gc2053_default_JX8006.json` revealed Rockchip's RK3562 ISP32 hardware DRC (`adrc_calib_v12_lite`) and `OverExpCtrl` highlight protection were shipped turned OFF, forcing 10.6x analog gain (679) and clipping 51.8% of bright prints to 255. Running a 12-point closed-loop sweep with ETTR exposure + hardware ADRC + a custom 49-point filmic `agamma` highlight-shoulder LUT dropped live analog gain 9.7x (679 -> 70, 1.09x near-base ISO at ~24 fps) and cut print highlight clipping 26x (51.8% -> 1.99%, 0.09% full-frame) inside Fluidd/Mainsail/WebRTC with zero extra CPU.
+2. **24 fps Hardware Live HDR + Live WebRTC Inside AstroScan (`~3.6%` of total chip CPU):** Inspecting `/etc/iqfiles/gc2053_default_JX8006.json` revealed Rockchip's RK3562 ISP32 hardware DRC (`adrc_calib_v12_lite`) and `OverExpCtrl` highlight protection were shipped turned OFF, forcing 10.6x analog gain (679) and clipping 51.8% of bright prints to 255. Running a 12-point closed-loop sweep with ETTR exposure + hardware ADRC + a custom 49-point filmic `agamma` highlight-shoulder LUT dropped live analog gain 9.7x (679 -> 70, 1.09x near-base ISO at ~24 fps) and cut print highlight clipping 26x (51.8% -> 1.99%, 0.09% full-frame). We also wired hardware H.264 WebRTC directly into the AstroScan WebGL2 canvas (`POST /webrtc`): total RK3562 load while actively streaming live HDR WebRTC is just 13.8% busy (86.2% idle, 46.1 C), with the entire video + ISP32 HDR + AstroScan stack using only ~3.6% of the 4-core chip.
 
 Repo + writeup: https://github.com/TheSeanLavery/snapmaker-u1-astroscan
 
@@ -74,7 +74,7 @@ After a 12-candidate closed-loop calibration sweep (ETTR exposure + hardware ADR
 [Attach: fig9_intense_macro_zooms.jpg]
 
 **Tweet 5:**
-We also added continuous Live 10-bit RAW / 15-Stop HDR video streams (30 to 39 ms on WebGPU), a live Chamber LED dimmer slider, 5 hardware ISP presets, and 60 fps WebGL2 color/tone grading with a 1-click Neutral Gray WB eyedropper.
+We also wired hardware H.264 WebRTC right into the AstroScan WebGL2 canvas (`~3.6%` of the 4-core RK3562 chip while actively streaming live HDR video, 86.2% CPU idle, 46.1 C!), plus live 10-bit RAW/15-Stop HDR streams, a Chamber LED dimmer, and 60 fps color/tone sliders with a 1-click Gray WB eyedropper.
 
 1-command install (MIT, paxx12 + .b3): https://github.com/TheSeanLavery/snapmaker-u1-astroscan
 

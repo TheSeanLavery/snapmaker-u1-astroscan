@@ -125,23 +125,35 @@ Global metrics only tell half the story. Here is a 2.5x to 3x macro zoom across 
 
 ---
 
-## Part 3: Live 10-Bit RAW Streaming, Chamber LED Dimming, and 60 fps WebGL2 Color Grading
+## Part 3: Live H.264 WebRTC Inside the Studio, Real RK3562 CPU Load, and 60 fps WebGL2 Color Grading
 
-Having a clean `24 fps` hardware ISP feed solved everyday monitoring, while Studio 4x-V solved macro inspection. To bridge the gap between them, we added three interactive tools straight into `http://<U1_IP>/astroscan/`:
+Having a clean `24 fps` hardware ISP feed solved everyday monitoring, while Studio 4x-V solved macro inspection. To bring everything together in one tab without switching between Fluidd and AstroScan, we wired the printer's hardware H.264 WebRTC pipeline straight into `http://<U1_IP>/astroscan/` alongside four interactive live tools:
 
 ![Zero-PC Studio UI with Live Color, Chamber LED, ISP Presets, and 8-Handle Crop Box](media/fig8_live_color_studio.jpg)
 
-1. **Continuous Live 10-Bit RAW & 15-Stop Dual-Exposure HDR Video (`GET /stream/live_raw`):**
+1. **Live Hardware H.264 WebRTC Video Right on the Studio Canvas (`POST /webrtc` + Auto `/live_mjpeg` Fallback):**
+   A tiny 25-line signaling proxy in `u1_astroscan_daemon.py` connects directly to `/tmp/capture-mipi-webrtc.sock`. When you open `http://<U1_IP>/astroscan/`, the browser opens an `RTCPeerConnection` and feeds every decoded hardware H.264 frame (`18` to `24.5 fps` depending on LED brightness) straight into our WebGL2-graded canvas via `requestVideoFrameCallback`, automatically falling back to `/live_mjpeg` if WebRTC is unavailable. It also auto-pauses cleanly whenever you kick off a RAW or Studio scan, then resumes the moment the capture finishes.
+2. **Real Measured Chip Load While Actively Streaming WebRTC Live HDR:**
+   We measured the RK3562 live via `/proc/stat` and `/proc/<pid>/stat` while the browser was actively streaming hardware H.264 WebRTC ISP32 HDR video:
+
+| Process / Metric on Live RK3562 | Measured CPU (`100%` = 1 core, `400%` = 4-core chip) | Share of 4-Core Chip | Memory (`VmRSS`) |
+|---|---:|---:|---:|
+| **Total Chip Busy (4x Cortex-A53)** | `55.2%` sum (`loadavg 0.66`, **`46.1 C`**) | **`13.8%` busy (`86.2%` idle)** | `388 / 962 MB` used |
+| `capture-v4l2-raw-mpp` (Hardware H.264 MPP) | `6.0%` | `1.5%` | `11.8 MB` |
+| `u1_astroscan_daemon.py` (`nice 19`, `ionice -c 3`) | `5.2%` | `1.3%` | `14.2 MB` |
+| `stream-webrtc` (H.264 RTP/ICE) | `2.0%` | `0.5%` | `11.5 MB` |
+| `rkaiq_3A_server` (Hardware ISP32 HDR) | `1.2%` | `0.3%` | `8.2 MB` |
+
+   Because `ADRC`, `OverExpCtrl`, the 49-point filmic `agamma` LUT, `cproc`, and H.264 encoding all execute inside fixed-function Rockchip ISP32 and MPP hardware silicon, the entire **Live Hardware HDR + H.264 WebRTC + AstroScan** stack consumes just **`~3.6%` of the 4-core chip** in total, leaving **`86%+` CPU headroom** free for Klipper.
+3. **Continuous Live 10-Bit RAW & 15-Stop Dual-Exposure HDR Video (`GET /stream/live_raw`):**
    A zero-disk streaming endpoint pipes `/dev/video0` directly through our 60-row `libba10_accum_aarch64.so` unpacker (`< 15 MB` U1 RSS, `0 B` `/dev/shm`, zero Z movement, safe mid-print) straight into the browser's WebGPU shaders:
    - **`Live 10-bit RAW`:** Continuous single-exposure `66.7 ms` base-ISO 10-bit linear RAW rendered in **`30 ms/frame`** on WebGPU (zero exposure-switch latency).
    - **`Live 15-Stop HDR`:** Continuous alternating `100 ms + 400 ms` bloom-safe MVUE HDR pairs rendered in **`39 ms/frame`** on WebGPU.
-   - Stopping the stream or closing the browser tab automatically restores the `24 fps` Fluidd WebRTC feed within ~2.4 seconds.
-2. **Live Chamber LED Dimmer (`POST /led`):**
-   Sometimes the smartest image-processing fix is physical. A live `0%` to `100%` slider (with `Off / 35% / 60% / 100%` quick buttons) talks directly to Moonraker's `cavity_led` pin. Dropping the LED bar to `35%` to `60%` physically cuts specular glare off glossy PLA and PETG before photons even hit the lens.
-3. **Real-Time 60 fps WebGL2 Color & Tone Suite + Neutral Gray Eyedropper:**
-   A lightweight WebGL2 post-grade shader runs in `< 1.5 ms` on any live stream or captured scan without re-capturing a single frame: **Exposure (EV)**, **Highlights Recovery**, **Shadows Lift**, **Filmic Contrast**, **Temp / Tint**, **Saturation**, 4 saved presets, and a **1-click `Pick Gray` WB Eyedropper**. Click any neutral black or gray gantry rail and the shader solves the linear-light `Temp` and `Tint` offsets to neutralize LED color cast instantly.
-4. **Native Trackpad & Crop UX:**
-   We also overhauled the viewport interaction to feel like a native desktop photo app: smooth cursor-anchored macOS trackpad pinch-to-zoom (`Math.exp()` scaling), 2-finger 2D panning when zoomed in, an 8-handle draggable/resizable cyan ROI crop box, and an optional before/after split handle that works cleanly across both live streams and captured scans.
+   - Stopping the stream or closing the browser tab automatically restores the `24 fps` WebRTC feed within ~2.4 seconds.
+4. **Live Chamber LED Dimmer (`POST /led`), 60 fps WebGL2 Color Grading, and Native Trackpad UX:**
+   - A live `0%` to `100%` **Chamber LED** slider (`Off / 35% / 60% / 100%` quick buttons) talks directly to Moonraker's `cavity_led` pin to cut specular glare physically before photons hit the lens.
+   - A lightweight **60 fps WebGL2 post-grade shader** runs in `< 1.5 ms` right on top of the live WebRTC video, live RAW stream, or captured scans without re-capturing a single frame: **Exposure (EV)**, **Highlights Recovery**, **Shadows Lift**, **Filmic Contrast**, **Temp / Tint**, **Saturation**, 4 saved presets, and a **1-click `Pick Gray` WB Eyedropper** that neutralizes LED color cast from any gray/black gantry rail.
+   - Smooth cursor-anchored macOS trackpad pinch-to-zoom (`Math.exp()` scaling), 2-finger 2D panning when zoomed in, an 8-handle draggable/resizable cyan ROI crop box, and an optional before/after split handle across both live streams and captured scans.
 
 ---
 
