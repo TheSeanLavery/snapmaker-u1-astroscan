@@ -418,27 +418,40 @@ function toneMapPlanarJS(rgbLin, w, h, ccm, wb, expScale, shadowLift) {
   const N = w * h;
   const rgba8 = new Uint8ClampedArray(N * 4);
   const rgb16 = new Uint16Array(N * 3);
-  const sc = expScale / 900.0;
+  const sc = (expScale * 0.86) / 900.0;
   const wr = wb[0], wg = wb[1], wbG = wb[2];
   const c00 = ccm[0], c01 = ccm[1], c02 = ccm[2];
   const c10 = ccm[3], c11 = ccm[4], c12 = ccm[5];
   const c20 = ccm[6], c21 = ccm[7], c22 = ccm[8];
-
-  const filmic = (v) => {
-    let x = Math.max(0, v) * sc;
-    if (shadowLift > 0) x = (x * (1 + shadowLift)) / (1 + shadowLift * x);
-    x = (x / (1 + 0.18 * x)) * 1.18;
-    return srgbOetf(x);
-  };
+  const sh = shadowLift > 0 ? shadowLift * 0.38 : 0;
 
   for (let i = 0; i < N; i++) {
     const r0 = Math.max(0, rgbLin[i]) * wr;
     const g0 = Math.max(0, rgbLin[N + i]) * wg;
     const b0 = Math.max(0, rgbLin[2 * N + i]) * wbG;
 
-    const sr = filmic(c00 * r0 + c01 * g0 + c02 * b0);
-    const sg = filmic(c10 * r0 + c11 * g0 + c12 * b0);
-    const sb = filmic(c20 * r0 + c21 * g0 + c22 * b0);
+    const r = Math.max(0, (c00 * r0 + c01 * g0 + c02 * b0) * sc - 0.0020);
+    const g = Math.max(0, (c10 * r0 + c11 * g0 + c12 * b0) * sc - 0.0020);
+    const b = Math.max(0, (c20 * r0 + c21 * g0 + c22 * b0) * sc - 0.0020);
+
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const ym = sh > 0 ? ((y * (1 + sh)) / (1 + sh * y)) : y;
+    const yFilm = Math.min(1, Math.max(0, (ym * (2.51 * ym + 0.03)) / (ym * (2.43 * ym + 0.59) + 0.14)));
+    const yGain = y > 1e-6 ? (yFilm / y) : 0;
+
+    let r1 = r * yGain, g1 = g * yGain, b1 = b * yGain;
+    r1 = Math.min(1, Math.max(0, (r1 / (1 + 0.22 * r1)) * 1.18));
+    g1 = Math.min(1, Math.max(0, (g1 / (1 + 0.22 * g1)) * 1.18));
+    b1 = Math.min(1, Math.max(0, (b1 / (1 + 0.22 * b1)) * 1.18));
+
+    let sr = srgbOetf(r1), sg = srgbOetf(g1), sb = srgbOetf(b1);
+    sr = sr * 0.78 + (sr * sr * (3 - 2 * sr)) * 0.22;
+    sg = sg * 0.78 + (sg * sg * (3 - 2 * sg)) * 0.22;
+    sb = sb * 0.78 + (sb * sb * (3 - 2 * sb)) * 0.22;
+    const ls = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    sr = Math.min(1, Math.max(0, ls + (sr - ls) * 1.06));
+    sg = Math.min(1, Math.max(0, ls + (sg - ls) * 1.06));
+    sb = Math.min(1, Math.max(0, ls + (sb - ls) * 1.06));
 
     const o4 = i * 4;
     rgba8[o4]     = Math.min(255, Math.max(0, Math.round(sr * 255)));

@@ -10,6 +10,10 @@
 
 ![Intense Macro Zoom Comparison Across 4 Zones Inside the Snapmaker U1](docs/article/media/fig9_intense_macro_zooms.jpg)
 
+![AstroScan v2.1 ACES Filmic Color Science Upgrade](docs/article/media/fig11_astroscan_color_upgrade.jpg)
+
+![Closed-Loop Calibration, Tone-Mapping Curves, Compute Benchmarks & Live CPU Load](docs/article/media/fig10_calibration_and_tone_charts.jpg)
+
 ![Zero-PC Studio UI with Live Color, Chamber LED, ISP Presets, and 8-Handle Crop Box](docs/article/media/fig8_live_color_studio.jpg)
 
 ---

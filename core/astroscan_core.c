@@ -467,23 +467,42 @@ static inline void linear_rgb_to_srgb3(
     float gw = (g_lin > 0.0f ? g_lin : 0.0f) * wb[1];
     float bw = (b_lin > 0.0f ? b_lin : 0.0f) * wb[2];
 
-    float c[3];
-    c[0] = ccm[0] * rw + ccm[1] * gw + ccm[2] * bw;
-    c[1] = ccm[3] * rw + ccm[4] * gw + ccm[5] * bw;
-    c[2] = ccm[6] * rw + ccm[7] * gw + ccm[8] * bw;
+    float rc = ccm[0] * rw + ccm[1] * gw + ccm[2] * bw;
+    float gc = ccm[3] * rw + ccm[4] * gw + ccm[5] * bw;
+    float bc = ccm[6] * rw + ccm[7] * gw + ccm[8] * bw;
 
-    float k = exp_scale / 900.0f;
-    for (int i = 0; i < 3; ++i) {
-        float x = (c[i] > 0.0f) ? (c[i] * k) : 0.0f;
-        if (shadow_lift > 0.0f) {
-            x = (x * (1.0f + shadow_lift)) / (1.0f + shadow_lift * x);
-        }
-        x = (x / (1.0f + 0.18f * x)) * 1.18f;
-        c[i] = srgb_oetf(x);
-    }
-    *sr = c[0];
-    *sg = c[1];
-    *sb = c[2];
+    /* Scene-referred linear scaling + subtle optical flare-floor compensation */
+    float k = (exp_scale * 0.86f) / 900.0f;
+    float r = rc * k - 0.0020f; if (r < 0.0f) r = 0.0f;
+    float g = gc * k - 0.0020f; if (g < 0.0f) g = 0.0f;
+    float b = bc * k - 0.0020f; if (b < 0.0f) b = 0.0f;
+
+    /* Balanced luminance + soft per-channel filmic shoulder (rich contrast, zero peach shift!) */
+    float y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    float sh = (shadow_lift > 0.0f) ? (shadow_lift * 0.38f) : 0.0f;
+    float ym = (sh > 0.0f) ? ((y * (1.0f + sh)) / (1.0f + sh * y)) : y;
+    float y_film = clampf((ym * (2.51f * ym + 0.03f)) / (ym * (2.43f * ym + 0.59f) + 0.14f), 0.0f, 1.0f);
+    float y_gain = (y > 1e-6f) ? (y_film / y) : 0.0f;
+
+    /* Soft shoulder on each channel independently so R/G/B never clip hard or add blue to orange */
+    float r1 = r * y_gain;
+    float g1 = g * y_gain;
+    float b1 = b * y_gain;
+    r1 = clampf((r1 / (1.0f + 0.22f * r1)) * 1.18f, 0.0f, 1.0f);
+    g1 = clampf((g1 / (1.0f + 0.22f * g1)) * 1.18f, 0.0f, 1.0f);
+    b1 = clampf((b1 / (1.0f + 0.22f * b1)) * 1.18f, 0.0f, 1.0f);
+
+    /* sRGB OETF + smooth filmic S-curve contrast (0% hard crush/clip) + subtle 1.06x vibrance */
+    float cr = srgb_oetf(r1);
+    float cg = srgb_oetf(g1);
+    float cb = srgb_oetf(b1);
+    cr = cr * 0.78f + (cr * cr * (3.0f - 2.0f * cr)) * 0.22f;
+    cg = cg * 0.78f + (cg * cg * (3.0f - 2.0f * cg)) * 0.22f;
+    cb = cb * 0.78f + (cb * cb * (3.0f - 2.0f * cb)) * 0.22f;
+    float ls = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
+    *sr = clampf(ls + (cr - ls) * 1.06f, 0.0f, 1.0f);
+    *sg = clampf(ls + (cg - ls) * 1.06f, 0.0f, 1.0f);
+    *sb = clampf(ls + (cb - ls) * 1.06f, 0.0f, 1.0f);
 }
 
 /* Fast histogram-based percentile estimator for streaming/large arrays */

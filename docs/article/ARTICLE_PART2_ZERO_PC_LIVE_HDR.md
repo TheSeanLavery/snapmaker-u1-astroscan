@@ -101,7 +101,9 @@ The winning recipe combines four hardware blocks working in harmony inside the R
 3. **Custom 49-Point Filmic `agamma_calib_v11` LUT:** Below the `0.42` midtone pivot, a gentle shadow-toe exponent (`0.84`, lift `1.18`) keeps dark filaments and PEI texture crisp and readable. Above the pivot, a smooth exponential filmic shoulder (`sh_ceil = 0.915`, `k_roll = 2.45`) rolls specular highlights off smoothly instead of smashing them into a hard wall at `255`.
 4. **Clip-Safe Hardware `cproc` (`contrast = 125`, `saturation = 114`):** Keeping `cproc.contrast <= 126` preserves the filmic shoulder so bright orange, yellow, and white filaments keep full 3D sculptural shading.
 
-Here is the actual measured progression across the closed-loop hardware sweep on our live U1 at `100%` LED:
+Here is the actual measured progression across the closed-loop hardware sweep on our live U1 at `100%` LED, alongside our tone-mapping curves, zero-PC compute latency, and live RK3562 CPU load:
+
+![Closed-Loop Calibration, Tone-Mapping Curves, Compute Benchmarks & Live CPU Load](media/fig10_calibration_and_tone_charts.jpg)
 
 | Calibration Step | Shutter / FPS | Analog Gain | Hotdog Highlight Clip (`>= 252`) | Full-Frame Clip (`>= 252`) | Dark PEI Shadow Median |
 |---|---|---:|---:|---:|---:|
@@ -122,6 +124,14 @@ Global metrics only tell half the story. Here is a 2.5x to 3x macro zoom across 
 - **Zone B (Blue+Black 7-Leg Bridge Comb & Dark Textured PEI):** Dropping sensor gain `9.7x` (`679 -> 70`) cleans up grain across the dark Textured PEI plate and recovers the sculpted orange skateboard wheel that Stock ISP blew to white. AstroScan 15-stop RAW HDR reveals crisp translucent comb ribs with velvety shadow tone.
 - **Zone C (Translucent Blue+Black Spider):** Aggressive stock ISP temporal denoise blurs delicate spider legs into muddy gray blobs. Calibrated ISP32 HDR sharpens every leg edge against clean PEI texture, and 10-bit RAW removes ISP smear completely.
 - **Zone D (Steel Z-Leadscrew & Matte Black Chassis):** Specular steel threads next to a matte black frame are a brutal dynamic-range test. Both calibrated ISP32 HDR and AstroScan 15-stop RAW preserve gleaming thread reflections and deep black anodized chassis texture at the same time.
+
+### Upgrading AstroScan's Own Tone Mapping: Hue-Preserving ACES Filmic Color Science
+
+Once the live 24 fps ISP feed looked punchy and deep, we noticed our original AstroScan v2.0 RAW captures looked slightly flat and milky in the black chassis shadows, with bright orange prints drifting slightly pale. The culprit was classic per-channel tone compression (`x / (1 + 0.18x)`) paired with an aggressive shadow lift (`0.6` to `1.0`).
+
+In v2.1.0, we upgraded **all three engines identically** (`astroscan_core.c` for FTLC-WASM and ARM64 C, plus `astroscan_webgpu.mjs` WGSL shaders) to a **Hue-Preserving ACES Filmic** curve: subtle optical flare-floor subtraction (`0.002`), luminance-domain ACES shoulder + gentle `0.38x` shadow lift, soft per-channel knee without adding blue into warm highlights, a 22% smoothstep S-curve (punchy contrast with `0.0%` hard black crush), and mild `1.06x` Rec.709 vibrance:
+
+![AstroScan v2.1 Color Science Upgrade: Stock vs Old v2.0 vs New ACES Filmic](media/fig11_astroscan_color_upgrade.jpg)
 
 ---
 

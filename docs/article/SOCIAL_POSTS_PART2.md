@@ -14,10 +14,10 @@ Hey HN! Last time I shared AstroScan (turning the Snapmaker U1's 2 MP GC2053 cam
 
 We just shipped v2.1.0 to fix that completely (plus a surprise discovery inside the stock live camera):
 
-1. **100% Zero-PC in a 277 KB printer addon:** The tiny 12 MB on-printer daemon now serves the entire studio at `http://<U1_IP>/astroscan/` with three automatic compute backends:
+1. **100% Zero-PC in a 284 KB printer addon:** The tiny 12 MB on-printer daemon now serves the entire studio at `http://<U1_IP>/astroscan/` with three automatic compute backends (all upgraded with hue-preserving ACES Filmic tone mapping for deep velvety blacks and zero highlight peach-shift):
    - **Browser WebGPU Compute (18 WGSL shaders):** 1080p 15-stop HDR in 525 ms, 10-level 4x-V super-res + Spectral X-Ray + GLRT Wisp map in 1.07 s.
-   - **FTLC-compiled WebAssembly (`astroscan_core.wasm`, 140 KB):** Compiled from pure C23 with FTLC 0.5.5 (no Emscripten). Automatically runs on plain LAN HTTP without browser flags (1080p HDR in 2.39 s, 4x-V Studio in 4.98 s).
-   - **Standalone On-Printer ARM64 C (`astroscan_u1_arm64`, 184 KB):** Same C23 core compiled with FTLC for Cortex-A53. Runs 1080p HDR in 5.38 s (6.88 MB RAM) and 12-level 4x-V Studio in 27.9 s (15.68 MB peak RAM inside a 32 MB cgroup) so it works even from a phone.
+   - **FTLC-compiled WebAssembly (`astroscan_core.wasm`, 142 KB):** Compiled from pure C23 with FTLC 0.5.5 (no Emscripten). Automatically runs on plain LAN HTTP without browser flags (1080p HDR in 2.39 s, 4x-V Studio in 4.98 s).
+   - **Standalone On-Printer ARM64 C (`astroscan_u1_arm64`, 183 KB):** Same C23 core compiled with FTLC for Cortex-A53. Runs 1080p HDR in 5.58 s (6.76 MB RAM) and 10-level 4x-V Studio in 27.28 s (15.94 MB peak RAM inside a 32 MB cgroup) so it works even from a phone.
 
 2. **24 fps Hardware Live HDR + Live WebRTC Inside AstroScan (`~3.6%` of total chip CPU):** Inspecting `/etc/iqfiles/gc2053_default_JX8006.json` revealed Rockchip's RK3562 ISP32 hardware DRC (`adrc_calib_v12_lite`) and `OverExpCtrl` highlight protection were shipped turned OFF, forcing 10.6x analog gain (679) and clipping 51.8% of bright prints to 255. Running a 12-point closed-loop sweep with ETTR exposure + hardware ADRC + a custom 49-point filmic `agamma` highlight-shoulder LUT dropped live analog gain 9.7x (679 -> 70, 1.09x near-base ISO at ~24 fps) and cut print highlight clipping 26x (51.8% -> 1.99%, 0.09% full-frame). We also wired hardware H.264 WebRTC directly into the AstroScan WebGL2 canvas (`POST /webrtc`): total RK3562 load while actively streaming live HDR WebRTC is just 13.8% busy (86.2% idle, 46.1 C), with the entire video + ISP32 HDR + AstroScan stack using only ~3.6% of the 4-core chip.
 
@@ -37,7 +37,7 @@ A bunch of people asked two awesome questions after the first AstroScan post:
 
 Both are now done and live in **v2.1.0**:
 
-- **Zero-PC Studio (`277 KB` install):** Install one tiny `paxx12` addon or `.b3` plugin on your U1, then open `http://<U1_IP>/astroscan/` in any browser. It automatically runs on **WebGPU** (1.07 s 4x-V Studio), falls back to **FTLC WebAssembly** (4.98 s, zero flags on plain HTTP), or runs **100% natively on the printer's ARM64 CPU** (15.7 MB peak RAM, works from any phone).
+- **Zero-PC Studio (`284 KB` install):** Install one tiny `paxx12` addon or `.b3` plugin on your U1, then open `http://<U1_IP>/astroscan/` in any browser. It automatically runs on **WebGPU** (1.07 s 4x-V Studio), falls back to **FTLC WebAssembly** (4.98 s, zero flags on plain HTTP), or runs **100% natively on the printer's ARM64 CPU** (15.9 MB peak RAM, works from any phone). All three backends now share a hue-preserving **ACES Filmic tone mapper** that delivers deep velvety anodized blacks and rich sculpted highlights on every RAW/HDR/Studio capture.
 - **Real-Time 24 fps Hardware Live HDR (0% extra CPU):** We found that Snapmaker shipped Rockchip's built-in RK3562 hardware Dynamic Range Compression (`adrc_calib_v12_lite`) and highlight protection turned OFF, forcing `10.6x` analog gain and clipping over `51%` of bright orange prints to flat white. After a 12-point closed-loop calibration sweep with ETTR exposure, hardware ADRC, and a custom 49-point filmic gamma shoulder, the live Fluidd/Mainsail/WebRTC feed now runs at **`1.09x` near-base ISO (~24 fps)** with **`26x` less highlight clipping** (`51.8% -> 1.99%`, `0.09%` full-frame) and clean PEI bed shadows.
 - **Bonus live tools:** Continuous Live 10-bit RAW & 15-Stop Dual-Exposure HDR streams (safe mid-print, zero Z move), a live Chamber LED dimmer slider (`0% to 100%`), 5 hardware ISP presets (`Balanced`, `Crisp`, `Low-Glare`, `Neutral`, `Stock`), and real-time 60 fps WebGL2 color/tone sliders with a 1-click Neutral Gray white-balance eyedropper.
 
@@ -53,17 +53,17 @@ People asked two things after AstroScan v1:
 1. "Can it run WITHOUT a Mac/PC running Python + PyTorch?"
 2. "Can we make the normal live camera HDR too?"
 
-We just shipped v2.1.0 for the Snapmaker U1, and solved both in a single 277 KB printer addon. Here is how (with live hardware numbers):
+We just shipped v2.1.0 for the Snapmaker U1, and solved both in a single 284 KB printer addon. Here is how (with live hardware numbers and charts):
 
-[Attach: fig6_live_isp_before_after.jpg]
+[Attach: fig6_live_isp_before_after.jpg, fig10_calibration_and_tone_charts.jpg]
 
 **Tweet 2:**
 First, Zero-PC compute: we wrote one pure-C23 physics engine and compiled it with FTLC 0.5.5 into BOTH:
-- 140 KB WebAssembly (auto plain-HTTP fallback: 1080p HDR in 2.39 s, 4x-V super-res in 4.98 s)
-- 184 KB native ARM64 C right on the printer's RK3562 (15.7 MB peak RAM, works from any phone!)
-Plus 18 browser WebGPU WGSL shaders (1.07 s 4x-V super-res!).
+- 142 KB WebAssembly (auto plain-HTTP fallback: 1080p HDR in 2.39 s, 4x-V super-res in 4.98 s)
+- 183 KB native ARM64 C right on the printer's RK3562 (15.9 MB peak RAM, works from any phone!)
+Plus 18 browser WebGPU WGSL shaders (1.07 s 4x-V super-res!), all upgraded with hue-preserving ACES Filmic tone mapping for deep blacks and crisp micro-contrast.
 
-[Attach: fig7_zero_pc_3backends.jpg]
+[Attach: fig7_zero_pc_3backends.jpg, fig11_astroscan_color_upgrade.jpg]
 
 **Tweet 3:**
 Second, the regular 24 fps live camera: we opened `/etc/iqfiles/gc2053_default_JX8006.json` and found Rockchip's RK3562 hardware Dynamic Range Compression (`adrc_calib_v12_lite`) and highlight protection were literally turned OFF from the factory, forcing 10.6x analog gain and clipping 51.8% of bright prints to 255.

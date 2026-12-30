@@ -255,13 +255,25 @@ export const WGSL_SHADERS = {
       return 1.055 * pow(max(c, 1e-7), 1.0 / 2.4) - 0.055;
     }
 
-    fn filmic(v: f32, sh: f32) -> f32 {
-      var x = max(v, 0.0) * u.wb_tone.w;
-      if (sh > 0.0) {
-        x = (x * (1.0 + sh)) / (1.0 + sh * x);
-      }
-      x = (x / (1.0 + 0.18 * x)) * 1.18;
-      return srgb_oetf(x);
+    fn filmic_rgb(rc: f32, gc: f32, bc: f32, sh_in: f32) -> vec3<f32> {
+      let k = u.wb_tone.w * 0.86;
+      let r = max(0.0, rc * k - 0.0020);
+      let g = max(0.0, gc * k - 0.0020);
+      let b = max(0.0, bc * k - 0.0020);
+
+      let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      let sh = select(0.0, sh_in * 0.38, sh_in > 0.0);
+      let ym = select(y, (y * (1.0 + sh)) / (1.0 + sh * y), sh > 0.0);
+      let y_film = clamp((ym * (2.51 * ym + 0.03)) / (ym * (2.43 * ym + 0.59) + 0.14), 0.0, 1.0);
+      let y_gain = select(0.0, y_film / y, y > 1e-6);
+
+      var rgb = vec3<f32>(r, g, b) * y_gain;
+      rgb = clamp((rgb / (vec3<f32>(1.0) + 0.22 * rgb)) * 1.18, vec3<f32>(0.0), vec3<f32>(1.0));
+
+      var s = vec3<f32>(srgb_oetf(rgb.x), srgb_oetf(rgb.y), srgb_oetf(rgb.z));
+      s = s * 0.78 + (s * s * (vec3<f32>(3.0) - 2.0 * s)) * 0.22;
+      let ls = 0.2126 * s.x + 0.7152 * s.y + 0.0722 * s.z;
+      return clamp(mix(vec3<f32>(ls), s, 1.06), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     @compute @workgroup_size(16, 16, 1)
@@ -281,9 +293,10 @@ export const WGSL_SHADERS = {
       let bc = u.ccm2.x * r0 + u.ccm2.y * g0 + u.ccm2.z * b0;
 
       let sh = u.extra.x;
-      let sr = filmic(rc, sh);
-      let sg = filmic(gc, sh);
-      let sb = filmic(bc, sh);
+      let srgb = filmic_rgb(rc, gc, bc, sh);
+      let sr = srgb.x;
+      let sg = srgb.y;
+      let sb = srgb.z;
 
       let r8 = u32(clamp(sr * 255.0 + 0.5, 0.0, 255.0));
       let g8 = u32(clamp(sg * 255.0 + 0.5, 0.0, 255.0));
